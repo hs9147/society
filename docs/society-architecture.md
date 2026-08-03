@@ -1,4 +1,4 @@
-# Society 아키텍처 예비 설계 v0.2-pre
+# Society 아키텍처 예비 설계 v0.3-pre
 
 > **문서 지위:** [`society-develop-proposal.md`](society-develop-proposal.md)(개발 기획서)의 하위 설계 문서. `docs/chofam-society-proposal.md`(비전 문서)와 [기획서 검토 의견](society-proposal-review.md)의 지적을 설계 전제로 반영한다.
 > **확정 조건:** 본 설계는 **예비 설계**다. society는 기존 저장소들(ethos·afo·mentor·a_guild·slime·terra)을 묶는 연합 계층이므로, **전체 저장소가 확정되는 시점에 본 문서를 재점검하여 확정판(v1.0)으로 승격**한다(§7 체크포인트). 그 전에는 통합 계약을 구현에 고정하지 않는다.
@@ -9,6 +9,7 @@
 |---|---|
 | v0.1-pre | 최초 작성 — 포지셔닝, 불변 조건, 논리 컴포넌트, 파티 상태 기계, 미결 대장, 확정 체크포인트 |
 | v0.2-pre | 개발 기획서 반영 — 메신저 형식 제품 정의(채널이 기본 단위), Messaging Service 추가, terra 피드백 환류 경로 추가 |
+| v0.3-pre | [아키텍처 검토](society-architecture-review.md) 반영 — Agent Gateway 추가(C3 요청-응답·비식별), Policy Gate 재구성(society 규칙 + ethos 자문), ER 카디널리티 정정, 환류 Bus 일원화, D-9·D-10 편입 |
 
 ## 1. 설계 목표와 불변 조건
 
@@ -34,12 +35,13 @@ flowchart TB
 
     subgraph Society["society (연합 계층, headless)"]
         CHAN["Messaging Service\n(채널·메시지, C1~C4)"]
+        AGW["Agent Gateway\n(C3 요청-응답 중개·비식별 변환)"]
         DIR["Directory\n(신원·소속·능력 프로파일 참조)"]
         PARTY["Party Service\n(파티 생애주기 상태 기계)"]
-        CONTRACT["Contract Registry\n(전자계약 참조·상태, 실행은 외부)"]
+        CONTRACT["Contract Registry\n(계약 참조·상태, 체결 확인은 D-9)"]
         REP["Reputation\n(상호평가 수집·집계)"]
         BUS["Federation Bus\n(계약 이벤트 발행·구독)"]
-        GATE["Policy Gate\n(가치·규범 판정 위임)"]
+        GATE["Policy Gate\n(society 소유 결정적 규칙)"]
     end
 
     subgraph Members["회원 저장소 (자율 에이전트)"]
@@ -55,32 +57,38 @@ flowchart TB
     SL -->|사용자 의도| Society
     Society -->|UI Intent Proposal| SL
     CHAN --- PARTY
+    CHAN --> AGW
     DIR --- PARTY --- CONTRACT --- REP
     PARTY --> BUS
-    GATE -->|판정 요청| ETHOS
+    GATE -.->|기준 명료화 자문| ETHOS
+    AGW <-->|자문 요청-응답| MENTOR
+    AGW <-->|자문 요청-응답| AFO
+    AGW <-->|자문 요청-응답| ETHOS
     BUS <-->|계약 이벤트| MENTOR
     BUS <-->|계약 이벤트| AFO
     BUS <-->|계약 이벤트| GUILD
-    BUS -->|익명화된 지표 이벤트| TERRA
-    TERRA -->|리포트·경고 환류| CHAN
+    BUS -->|가명처리된 지표 이벤트| TERRA
+    TERRA -->|리포트·경고 이벤트| BUS
+    BUS -->|환류 게시| CHAN
     UNRESOLVED -.-> BUS
 ```
 
-- 회원 저장소는 각자의 API·데이터·불변 조건을 유지한 채 **계약 이벤트로만** 연합에 참여한다(mentor의 모듈 경계 규칙을 저장소 간 수준으로 확장한 형태).
-- ethos는 기획서의 "Ethos 에이전트(가치·규범)" 역할로 Policy Gate의 판정 백엔드가 된다. 단, ethos 제품 원칙(답을 대신 내리지 않음)에 따라 게이트는 차단/허용의 근거 질문을 제공하는 형태가 자연스럽다 — 확정 시점 재점검 대상.
-- terra는 기획서 §7 KPI(파티 완료율 등)의 측정 주체 후보다. terra 아키텍처 문서의 내부 관측(S2) 범위와 연결된다.
+- 회원 저장소와의 통합 경로는 둘로 분리된다 — **이벤트**(Federation Bus: 상태 전이·평가 등의 발행·구독)와 **요청-응답**(Agent Gateway: C3 자문 대화). 회원 저장소는 각자의 API·데이터·불변 조건을 유지한 채 이 두 경로로만 연합에 참여한다.
+- Policy Gate의 판정 규칙은 **society가 소유하는 결정적 규칙**이다. ethos는 판정하지 않는다 — 제품 원칙(답을 대신 내리지 않음)에 따라, 규칙이 요구할 때 기준·가정 명료화 질문을 자문으로 제공할 뿐이다([아키텍처 검토](society-architecture-review.md) 2).
+- terra는 KPI(파티 완료율 등)의 측정 주체다. terra의 리포트·경고는 Bus 이벤트로 발행되고 Messaging Service가 구독해 피드백 채널에 게시한다 — terra에게 별도 쓰기 통로를 주지 않는다(검토 7).
 
 ## 3. 논리 컴포넌트
 
 | 컴포넌트 | 책임 | 소유 데이터 | 하지 않는 것 |
 |---|---|---|---|
-| **Messaging Service** | 채널(C1 파티·C2 파티 간·C3 에이전트·C4 길드 네트워크)과 메시지, 시스템 메시지 | 채널, 멤버십, 메시지(append-only) | 파일 원본 보관(참조·해시만, I-2), 에이전트 내부 상태 보유 |
+| **Messaging Service** | 채널(C1 파티·C2 파티 간·C3 에이전트·C4 길드 네트워크)과 메시지, 시스템 메시지, terra 환류 이벤트의 채널 게시 | 채널, 멤버십, 메시지(append-only) | 파일 원본 보관(참조·해시만, I-2), 에이전트 내부 상태 보유 |
+| **Agent Gateway** | C3 자문 요청-응답 중개 — 채널 질의를 회원 저장소 API 호출로 변환, 응답을 출처·버전 표기 메시지로 변환. mentor행 요청의 비식별 변환 수행 | 요청-응답 로그(감사 증적) | 에이전트 응답 내용 변형, 실행성 호출(자문 표면만, I-4) |
 | **Directory** | 개인·개인회사·길드·가족기업의 신원 참조와 소속, 능력 프로파일 색인 | 참여자 ID, 소속 관계, 프로파일 메타데이터 | 회원 저장소의 상세 데이터 복제(I-2) |
 | **Party Service** | 파티 생애주기 상태 기계(§4), 역할·마일스톤 관리 | 파티, 역할, 마일스톤, 상태 이력 | 성과물 원본 보관(a_guild 등 원 저장소 참조) |
 | **Contract Registry** | 계약 문서 참조·서명 상태·조건 추적 | 계약 메타데이터, 상태 | 계약 체결 실행(I-4), 자금 이동(I-5) |
 | **Reputation** | 파티 종료 시 상호평가 수집, 집계 규칙 적용 | 평가, 집계 점수 | 평가 원문의 무제한 공개(공개 범위는 정책) |
 | **Federation Bus** | 계약 이벤트의 발행·구독, 멱등 처리 | 이벤트 로그(감사 증적) | 이벤트 내용 해석·변형 |
-| **Policy Gate** | 파티 생성·계약·정산 등 전이 시 정책 판정 위임 | 판정 기록 | 정책 자체 소유(ethos 위임) |
+| **Policy Gate** | 파티 생성·계약·정산 등 전이 시 society 소유 결정적 규칙 평가 | 규칙(버전 관리), 판정 기록 | 가치 판단 대행 — ethos는 기준 명료화 자문만 제공(검토 2) |
 
 모든 상태 전이는 감사 이벤트와 원자적으로 기록한다(afo I-5와 동일 관례, Outbox 패턴은 a_guild에 기 구현 사례가 있다).
 
@@ -106,7 +114,8 @@ stateDiagram-v2
 ```
 
 - **검수·승인 주체는 인간**이다. afo는 정산 내역 산출과 증적을 지원할 뿐 이체를 실행하지 않는다(I-4).
-- `Settling → Completed` 전이는 외부 실행의 **확인 증적**(예: 거래내역 파일)을 조건으로 한다.
+- `Contracting → Executing`의 "전 참여자 서명 확인"은 체결 확인 방식(D-9) 결정 전까지 **채널 내 참여자별 명시적 확인 + 감사 증적**으로 읽는다. 외부 전자서명 연동은 확장 결정 사항이다(검토 3).
+- `Settling → Completed` 전이는 외부 실행의 **확인 증적**(예: 거래내역 파일)을 조건으로 하며, 증적은 해당 `TRANSITION_EVENT`의 참조 필드(파일 참조·해시)에 담는다 — 원본은 보관하지 않는다(I-2).
 - 모든 전이는 Federation Bus에 이벤트로 발행되어 평판 집계(Reputation)와 지표 관측(terra)의 원천이 된다.
 
 ## 5. 데이터 모델 스케치
@@ -123,15 +132,15 @@ erDiagram
     PARTY ||--o{ TRANSITION_EVENT : records
     PARTY_ROLE ||--o{ EVALUATION : receives
     EVALUATION }o--|| PARTICIPANT : written_by
-    PARTY ||--|| CHANNEL : conducted_in
+    PARTY |o--|| CHANNEL : conducted_in
     CHANNEL ||--o{ CHANNEL_MEMBER : includes
     CHANNEL ||--o{ MESSAGE : contains
-    TRANSITION_EVENT ||--|| MESSAGE : mirrored_as
+    TRANSITION_EVENT |o--|| MESSAGE : mirrored_as
 ```
 
-- `CONTRACT_REF`는 계약 문서의 참조·해시·상태만 갖는다(원본은 외부 전자서명 서비스 또는 원 저장소).
-- `TRANSITION_EVENT`는 append-only이며 감사 증적을 겸한다. 각 전이는 해당 채널의 시스템 `MESSAGE`와 상호 참조된다.
-- `CHANNEL`은 C1(파티와 1:1)·C2·C3·C4 유형을 가지며, `CHANNEL_MEMBER`는 사람 또는 에이전트 참조다. `MESSAGE`의 파일 필드는 참조·해시만.
+- `CONTRACT_REF`는 계약 문서의 참조·해시·상태만 갖는다. 체결 확인 방식은 D-9.
+- `TRANSITION_EVENT`는 append-only이며 감사 증적을 겸한다. 각 전이는 해당 채널의 시스템 `MESSAGE`와 상호 참조되며(전이 1건 ↔ 시스템 메시지 1건, 일반 메시지는 전이 참조 없음), 정산 확인 등 증적은 참조 필드(파일 참조·해시)로 담는다.
+- `CHANNEL`의 파티 참조는 0..1이다 — C1만 파티와 1:1 대응하고, C2(파티 간)·C3(에이전트)·C4(길드) 채널은 파티에 속하지 않는다(검토 4). `CHANNEL_MEMBER`는 사람(Directory) 또는 에이전트(D-10 레지스트리) 참조다. `MESSAGE`의 파일 필드는 참조·해시만.
 - 평가(`EVALUATION`)의 공개 범위·집계식은 미결(§6).
 
 ## 6. 미결 결정 대장
@@ -148,6 +157,8 @@ erDiagram
 | D-6 | terra 지표 이벤트 스키마 | 미확정 | terra 아키텍처 S2 범위 확정 |
 | D-7 | Health·Legal·Tax 확보 방식 | 미확정 | 자체 구현 vs 외부 연동 방침 |
 | D-8 | 평판 집계식·공개 범위 | 미확정 | 커뮤니티 정책, 개인정보 검토 |
+| D-9 | 계약 체결 확인 방식 | 미확정 — MVP는 채널 내 참여자별 확인 + 감사 증적(검토 3) | 법적 효력 요구 수준, 외부 전자서명 연동 여부 |
+| D-10 | 에이전트 신원·버전 레지스트리 | 미확정 (Directory 확장 vs 별도) — slime 계약의 `agent.id/version/trustTier` 대응(검토 6) | slime UI Intent 계약 확정(D-4)과 연동 |
 
 ## 7. 아키텍처 확정 체크포인트
 
