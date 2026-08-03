@@ -1,6 +1,6 @@
-# Society 아키텍처 예비 설계 v0.1-pre
+# Society 아키텍처 예비 설계 v0.2-pre
 
-> **문서 지위:** `docs/chofam-society-proposal.md`(기획서)의 하위 설계 문서. [기획서 검토 의견](society-proposal-review.md)의 지적을 설계 전제로 반영한다.
+> **문서 지위:** [`society-develop-proposal.md`](society-develop-proposal.md)(개발 기획서)의 하위 설계 문서. `docs/chofam-society-proposal.md`(비전 문서)와 [기획서 검토 의견](society-proposal-review.md)의 지적을 설계 전제로 반영한다.
 > **확정 조건:** 본 설계는 **예비 설계**다. society는 기존 저장소들(ethos·afo·mentor·a_guild·slime·terra)을 묶는 연합 계층이므로, **전체 저장소가 확정되는 시점에 본 문서를 재점검하여 확정판(v1.0)으로 승격**한다(§7 체크포인트). 그 전에는 통합 계약을 구현에 고정하지 않는다.
 > **구현 방식:** society는 자체 UI를 만들지 않는다. **구현은 slime UI를 통해 진행**한다(I-1).
 > **기준일:** 2026-08-03, Asia/Seoul
@@ -8,6 +8,7 @@
 | 판 | 변경 |
 |---|---|
 | v0.1-pre | 최초 작성 — 포지셔닝, 불변 조건, 논리 컴포넌트, 파티 상태 기계, 미결 대장, 확정 체크포인트 |
+| v0.2-pre | 개발 기획서 반영 — 메신저 형식 제품 정의(채널이 기본 단위), Messaging Service 추가, terra 피드백 환류 경로 추가 |
 
 ## 1. 설계 목표와 불변 조건
 
@@ -23,7 +24,7 @@
 
 ## 2. 포지셔닝: 연합 계층
 
-society는 새로운 애플리케이션이 아니라 **기존 에이전트 저장소들을 하나의 사회로 묶는 연합(federation) 계층**이다. 기획서의 계층적 혼합형 모델을 채택하되, "상위 조정자"는 명령 계층이 아니라 **디렉터리 + 계약 이벤트 + 정책 게이트**로 구현한다.
+society는 새로운 애플리케이션이 아니라 **기존 에이전트 저장소들을 하나의 사회로 묶는 연합(federation) 계층**이다. 제품 표면은 **메신저**다(개발 기획서 §1) — 사용자가 만나는 기본 단위는 채널(파티 채널·파티 간 채널·에이전트 대화·길드 네트워크 채널)이고, 파티 생애주기는 채널 안에서 진행된다. 비전 문서의 계층적 혼합형 모델을 채택하되, "상위 조정자"는 명령 계층이 아니라 **디렉터리 + 계약 이벤트 + 정책 게이트**로 구현한다.
 
 ```mermaid
 flowchart TB
@@ -32,6 +33,7 @@ flowchart TB
     end
 
     subgraph Society["society (연합 계층, headless)"]
+        CHAN["Messaging Service\n(채널·메시지, C1~C4)"]
         DIR["Directory\n(신원·소속·능력 프로파일 참조)"]
         PARTY["Party Service\n(파티 생애주기 상태 기계)"]
         CONTRACT["Contract Registry\n(전자계약 참조·상태, 실행은 외부)"]
@@ -52,6 +54,7 @@ flowchart TB
 
     SL -->|사용자 의도| Society
     Society -->|UI Intent Proposal| SL
+    CHAN --- PARTY
     DIR --- PARTY --- CONTRACT --- REP
     PARTY --> BUS
     GATE -->|판정 요청| ETHOS
@@ -59,6 +62,7 @@ flowchart TB
     BUS <-->|계약 이벤트| AFO
     BUS <-->|계약 이벤트| GUILD
     BUS -->|익명화된 지표 이벤트| TERRA
+    TERRA -->|리포트·경고 환류| CHAN
     UNRESOLVED -.-> BUS
 ```
 
@@ -70,6 +74,7 @@ flowchart TB
 
 | 컴포넌트 | 책임 | 소유 데이터 | 하지 않는 것 |
 |---|---|---|---|
+| **Messaging Service** | 채널(C1 파티·C2 파티 간·C3 에이전트·C4 길드 네트워크)과 메시지, 시스템 메시지 | 채널, 멤버십, 메시지(append-only) | 파일 원본 보관(참조·해시만, I-2), 에이전트 내부 상태 보유 |
 | **Directory** | 개인·개인회사·길드·가족기업의 신원 참조와 소속, 능력 프로파일 색인 | 참여자 ID, 소속 관계, 프로파일 메타데이터 | 회원 저장소의 상세 데이터 복제(I-2) |
 | **Party Service** | 파티 생애주기 상태 기계(§4), 역할·마일스톤 관리 | 파티, 역할, 마일스톤, 상태 이력 | 성과물 원본 보관(a_guild 등 원 저장소 참조) |
 | **Contract Registry** | 계약 문서 참조·서명 상태·조건 추적 | 계약 메타데이터, 상태 | 계약 체결 실행(I-4), 자금 이동(I-5) |
@@ -118,10 +123,15 @@ erDiagram
     PARTY ||--o{ TRANSITION_EVENT : records
     PARTY_ROLE ||--o{ EVALUATION : receives
     EVALUATION }o--|| PARTICIPANT : written_by
+    PARTY ||--|| CHANNEL : conducted_in
+    CHANNEL ||--o{ CHANNEL_MEMBER : includes
+    CHANNEL ||--o{ MESSAGE : contains
+    TRANSITION_EVENT ||--|| MESSAGE : mirrored_as
 ```
 
 - `CONTRACT_REF`는 계약 문서의 참조·해시·상태만 갖는다(원본은 외부 전자서명 서비스 또는 원 저장소).
-- `TRANSITION_EVENT`는 append-only이며 감사 증적을 겸한다.
+- `TRANSITION_EVENT`는 append-only이며 감사 증적을 겸한다. 각 전이는 해당 채널의 시스템 `MESSAGE`와 상호 참조된다.
+- `CHANNEL`은 C1(파티와 1:1)·C2·C3·C4 유형을 가지며, `CHANNEL_MEMBER`는 사람 또는 에이전트 참조다. `MESSAGE`의 파일 필드는 참조·해시만.
 - 평가(`EVALUATION`)의 공개 범위·집계식은 미결(§6).
 
 ## 6. 미결 결정 대장
