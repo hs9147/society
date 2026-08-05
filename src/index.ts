@@ -1,13 +1,21 @@
 import { config } from './config.js'
 import { pool } from './db.js'
 import { migrate } from './migrate.js'
+import { startOutboxWorker } from './outbox.js'
 import { buildServer } from './server.js'
 
 await migrate()
 
 const app = buildServer()
 
+// terra endpoint가 없으면 워커를 돌리지 않는다. 이벤트는 Outbox에 남아 있다가
+// terra가 도착하면 순서대로 나간다 — 이벤트는 재생성되지 않으므로 버리지 않는다
+const stopWorker = config.terraEndpoint
+  ? startOutboxWorker(config.terraEndpoint, config.pollIntervalMs)
+  : undefined
+
 const shutdown = async (): Promise<void> => {
+  stopWorker?.()
   await app.close()
   await pool.end()
   process.exit(0)

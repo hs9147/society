@@ -3,6 +3,8 @@ import type { PoolClient } from 'pg'
 import { pool, transaction } from './db.js'
 import { DomainError } from './errors.js'
 import { appendSystemMessage, joinChannel, openChannel } from './messaging.js'
+import { enqueue } from './outbox.js'
+import { pid } from './pseudonym.js'
 
 export type PartyState =
   | 'Draft'
@@ -90,6 +92,14 @@ export const fillRole = async (
 
     // 선발자가 파티 채널에 합류한다 (개발 기획서 F4)
     await joinChannel(party.channelId, 'person', filledBy, client)
+
+    await enqueue(client, 'society.party.membership', pid('party', partyId), {
+      partyPid: pid('party', partyId),
+      participantPid: pid('participant', filledBy),
+      roleKey,
+      action: 'joined',
+      reason: 'selected',
+    })
   })
 
 export const confirm = async (partyId: string, participantRef: string): Promise<void> =>
@@ -174,6 +184,19 @@ export const transition = async (
       [randomUUID(), partyId, from, to, evidence?.ref ?? null, evidence?.hash ?? null, messageId],
     )
     await client.query('update party set state = $1 where id = $2', [to, partyId])
+
+    // 전이 기록과 Outbox 적재가 같은 트랜잭션이다 (아키텍처 §3)
+    const { rows } = await client.query<{ role_count: string }>(
+      'select count(*) as role_count from party_role where party_id = $1',
+      [partyId],
+    )
+    await enqueue(client, 'society.party.transition', pid('party', partyId), {
+      partyPid: pid('party', partyId),
+      from,
+      to,
+      roleCount: Number(rows[0]?.role_count ?? 0),
+      evidenceAttached: evidence !== undefined,
+    })
 
     return { from, to }
   })

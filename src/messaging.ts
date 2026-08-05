@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { pool, transaction } from './db.js'
 import { DomainError } from './errors.js'
+import { enqueue } from './outbox.js'
+import { pid } from './pseudonym.js'
 
 export type ChannelKind = 'C1' | 'C2' | 'C3' | 'C4'
 export type MemberKind = 'person' | 'agent'
@@ -80,6 +82,25 @@ export const leaveChannel = async (channelId: string, memberRef: string): Promis
     )
     if (rowCount === 0) throw new DomainError('참여 중인 구성원이 아니다', 404)
     await appendSystemMessage(client, channelId, 'membership', `${memberRef} 탈퇴`)
+
+    // 역할 보유자가 파티 채널을 떠나면 중도 이탈이다 — 중도이탈률의 근거가 된다
+    const { rows } = await client.query<{ party_id: string; role_key: string }>(
+      `select c.party_id, r.role_key
+         from channel c
+         join party_role r on r.party_id = c.party_id and r.filled_by = $2
+        where c.id = $1 and c.party_id is not null`,
+      [channelId, memberRef],
+    )
+    const withdrawn = rows[0]
+    if (withdrawn) {
+      await enqueue(client, 'society.party.membership', pid('party', withdrawn.party_id), {
+        partyPid: pid('party', withdrawn.party_id),
+        participantPid: pid('participant', memberRef),
+        roleKey: withdrawn.role_key,
+        action: 'left',
+        reason: 'withdrew',
+      })
+    }
   })
 
 export const postMessage = async (
