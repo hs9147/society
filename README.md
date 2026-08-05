@@ -6,8 +6,11 @@ CHOFAM Society — 파티의 전 생애주기가 진행되는, 사람과 에이�
 
 | 문서 | 내용 |
 |---|---|
-| [개발 기획서](docs/society-develop-proposal.md) | 메신저 제품 정의, 채널 모델(C1~C4), 저장소 역할 분담, MVP 로드맵 |
+| [**업무지시서**](docs/work-order.md) | **실행 단위 · 착수 조건 · 완료 기준 · 차단 관계** |
+| [**확정 결정서**](docs/society-confirmation.md) | **v1.0 확정 근거** — 체크포인트 점검, 미결 대장 10건 처리, Federation Bus 이벤트 계약 `society.event/1.0` |
+| [개발 기획서 v1.0](docs/society-develop-proposal.md) | 메신저 제품 정의, 채널 모델(C1~C4), 저장소 역할 분담, MVP 로드맵 |
+| [아키텍처 설계 v1.0](docs/society-architecture.md) | 불변 조건, 연합 계층 구성, 파티 상태 기계 |
 | [비전 문서](docs/chofam-society-proposal.md) | CHOFAM Society 비전·아키텍처 개념·로드맵 |
+| [사회 모델 제안서](docs/society-v1-proposal.md) | 개념 탐색 기록 — 공개/비공개 정책만 승계됨 |
 | [기획서 검토 의견](docs/society-proposal-review.md) | 문서 결함, 실행 저장소와의 정합성, 범위·가정 검토 |
-| [아키텍처 예비 설계](docs/society-architecture.md) | 불변 조건, 연합 계층 구성, 파티 상태 기계 — **전체 저장소 확정 시점에 재점검 후 확정** |
 | [아키텍처 검토 의견](docs/society-architecture-review.md) | Agent Gateway 부재, Policy Gate 모순 등 지적과 반영 상태 |
