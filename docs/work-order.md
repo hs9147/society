@@ -13,15 +13,17 @@
 |---|---|---|---|---|
 | S-1 | 스캐폴딩 (TypeScript) | M1 | 없음 | 전부 |
 | S-2 | Messaging Service — C1 채널·메시지 | M1 | S-1 | M1 |
+| S-2b | **F6 UI Intent 노출 + 개발용 최소 웹 뷰** | M1 | S-2 | S-3 검증 |
 | S-3 | Party Service — 상태 기계 | M1 | S-1 | M1 |
-| S-4 | **Outbox + F5a 이벤트 발신** | M1 | S-3 | **terra 전체** |
-| S-5 | M1 배포 | M1 | **인프라 I-3 통과** | M2 이후 |
+| S-4 | **Outbox + F5a 이벤트 발신** (계약 5종 / **발신 2종**) | M1 | S-3 | **terra 전체** |
+| S-5 | M1 배포 | M1 | **`INFRA-3` 통과** | M2 이후 |
 | S-6 | Directory + 에이전트 레지스트리 | M2 | S-1 | M2 |
-| S-7 | Agent Gateway (A2A 클라이언트) + 비식별 변환 | M2 | S-6, 각 저장소 Agent Card, **D-11** | M2 |
+| S-7a | Agent Gateway — **mentor·ethos** | M2 | S-6, 양측 Agent Card | M2 |
+| S-7b | Agent Gateway — **afo** | M2 | **afo A-1 완료** | M2 후반 |
 | S-8 | Policy Gate | M2 | S-3 | M2 |
-| S-9 | C4 모집 흐름 · C2 파티 간 채널 | M3 | S-2, **D-8 집계식** | M3 |
-| S-10 | Contract Registry · Reputation | M3 | S-3 | M3 |
-| S-11 | F5b 환류 수신·게시 | M4 | S-4, terra T-M3 | M4 |
+| S-9 | C4 모집 흐름 · C2 파티 간 채널 | M3 | S-2 | M3 |
+| S-10 | Contract Registry · Reputation | M3 | S-3, **D-8(society) 집계식** | M3 |
+| S-11 | F5b 환류 수신·게시 (**A2A 인바운드 포함**) | M4 | S-4, terra T-M3 | M4 |
 
 ---
 
@@ -61,7 +63,8 @@ Draft → Recruiting → Contracting → Executing → Delivered → Evaluating 
 | 원자성 | **전이 기록과 Outbox 적재가 같은 트랜잭션** (아키텍처 §3) |
 | 봉투 | CloudEvents 1.0 구조화 모드, `dataschema: society.event/1.0` |
 | 멱등 키 | `id` — **UUID v7**. terra의 watermark 마감이 `time`과 `id` 순서 일치를 전제한다 |
-| 이벤트 5종 | `party.transition` · `party.membership` · `recruitment` · `evaluation.completed` · `agent.consult` |
+| 이벤트 | **계약 5종 확정, M1 발신 2종** — `society.party.transition` · `society.party.membership`. 나머지 3종은 S-7·S-9·S-10 도착 시 배선하며 **terra는 0행을 정상으로 받는다.** `type`은 `society.` 접두를 포함한다 |
+| 거부 처리 | terra의 계약 위반 거부는 **영구 실패**다. **재시도하지 않고 사람이 볼 큐로 보낸다.** 재전송 시 **새 `id`를 발급**한다 |
 | 전송 | Outbox 워커가 terra에 A2A `message/send` |
 | 가명 ID | `base32url(HMAC-SHA256(pepper, entityType:entityId)[0..15])` |
 
@@ -71,11 +74,11 @@ Draft → Recruiting → Contracting → Executing → Delivered → Evaluating 
 - **mentor `PRIVATE_DATA_KEY`와 동급으로 관리한다.** 순환하지 않으므로 유출이 곧 전체 이력의 재식별이다
 - 참여자 탈퇴 시 **society가 매핑을 삭제**한다 → terra 보유분이 그 시점부터 복원 불가능한 익명정보가 된다
 
-- → **완료:** society의 전이 1건이 **terra에 `SOURCE` 1행으로 도착.** 같은 `id` 재전송 시 terra에 중복이 생기지 않음. **메시지 본문이 어떤 이벤트에도 실리지 않음**을 확인
+- → **완료:** society의 전이 1건이 **terra에 `SOURCE` 1행으로 도착** / 같은 `id` 재전송 시 중복 없음 / **메시지 본문이 어떤 이벤트에도 실리지 않음** / **전이 커밋과 Outbox 적재가 같은 트랜잭션임을 확인** — 전이 후 프로세스를 강제 종료해도 Outbox 행이 남거나 전이가 함께 롤백된다
 
 ### S-5 M1 배포
 
-- → **착수 조건: 인프라 I-3(PITR 복구 실증) 통과.** 파티 채널 가동이 곧 데이터 축적 개시다
+- → **착수 조건: `INFRA-3`(PITR 복구 실증) 통과 — 주관자가 선언한다.** 파티 채널 가동이 곧 데이터 축적 개시다. **통과 기준에 복호화된 평문 확인이 포함된다**([chofam 답변서 §4.2 K2](https://github.com/hs9147/chofam/blob/main/docs/work-orders-answer.md))
 - → **완료:** 자체 서버에서 M1이 상시 가동
 
 ---
@@ -93,7 +96,7 @@ Draft → Recruiting → Contracting → Executing → Delivered → Evaluating 
 
 - `agent.id`·`version`은 **카드에서 읽는다**. `trustTier`만 society가 부여한다 — ANS는 "믿을 만한가"를 답하지 않고 A2A에도 신뢰 등급 개념이 없다
 - **1차에는 endpoint를 배포 설정의 고정 목록으로 둔다.** ANS는 GCP에 있고 1차는 자체 서버다
-- → **완료:** 에이전트 4종이 Directory에 등록되고, 고정 목록으로 endpoint가 해석됨
+- → **완료:** 에이전트 **3종(afo·mentor·ethos)**이 Directory에 등록되고, 고정 목록으로 endpoint가 해석됨
 
 ### S-7 Agent Gateway — A2A 클라이언트
 
@@ -101,9 +104,9 @@ Draft → Recruiting → Contracting → Executing → Delivered → Evaluating 
 
 | 대상 | 호출 신원 | 비식별 |
 |---|---|---|
-| **mentor** | **서비스 신원 필수** | **필수 — 참여자 식별자를 어떤 형태로도 넣지 않는다** |
-| ethos | 사용자 대리 | 불필요 |
-| afo | 사용자 대리 | 불필요 |
+| **mentor** | **서비스 신원**(공유 비밀 Bearer) | **필수 — 참여자 식별자를 어떤 형태로도 넣지 않는다** |
+| ethos | 사용자 대리 (Dex 토큰, 클레임 `iss`·`sub`·`aud`·`exp`) | 불필요 |
+| **afo** | 사용자 대리 | **필수 — 가명 ID(`*Pid`)로 보낸다.** 종전 "불필요"는 근거 없이 쓴 것이며 [철회했다](work-order-answer.md) |
 
 **A2A는 비식별을 대신해 주지 않는다** — 페이로드 내용에 관여하지 않는 프로토콜이다. mentor행 요청의 비식별 변환은 Gateway의 책임이다.
 
@@ -157,7 +160,7 @@ Draft → Recruiting → Contracting → Executing → Delivered → Evaluating 
 
 | # | 항목 | 시점 |
 |---|---|---|
-| **D-11** | **에이전트 간 호출 신원** — 경로별 대리/서비스 구분 | **M2 전 (S-7 차단)** |
-| **D-8** | 평판 집계식 | **M3 전 (S-9 차단)** |
+| ~~D-11~~ | **닫혔다** — 경로별 신원·발급 주체·클레임 범위 확정([chofam 답변서 §4.3](https://github.com/hs9147/chofam/blob/main/docs/work-orders-answer.md)) | — |
+| **D-8(society)** | 평판 집계식 | **M3 전 (S-10 차단)** |
 | — | 회원 저장소 요청·응답 스키마 | M2 전. A2A Agent Card로 대체되므로 각 저장소 카드 완성이 곧 해소 |
 | — | Directory ↔ a_guild 프로필 경계 (어디까지가 색인인가) | M3 전. a_guild 입력 필요 |
