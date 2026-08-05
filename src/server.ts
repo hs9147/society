@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { ping } from './db.js'
 import { DomainError } from './errors.js'
@@ -20,6 +22,7 @@ import {
   listTransitions,
   transition,
 } from './party.js'
+import { buildTransitionIntents } from './ui-intent.js'
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0
@@ -147,6 +150,18 @@ export const buildServer = (): FastifyInstance => {
   app.get('/parties/:partyId/transitions', async (request, reply) => {
     const { partyId } = request.params as { partyId: string }
     return reply.send(await listTransitions(partyId))
+  })
+
+  // F6 — 지금 가능한 전이를 slime의 UI Intent Proposal로 노출한다 (I-1)
+  app.get('/parties/:partyId/ui-intents', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    return reply.send(buildTransitionIntents(await getParty(partyId)))
+  })
+
+  // 개발용 최소 웹 뷰 — S-3의 구동 수단이며 폐기 전제다. 출시 표면은 slime이다(I-1)
+  app.get('/dev', async (_request, reply) => {
+    const page = await readFile(path.join(import.meta.dirname, '..', 'public', 'dev.html'), 'utf8')
+    return reply.type('text/html; charset=utf-8').send(page)
   })
 
   return app
