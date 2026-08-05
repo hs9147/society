@@ -1,7 +1,7 @@
-# Society 아키텍처 예비 설계 v0.3-pre
+# Society 아키텍처 설계 v1.0 (확정)
 
 > **문서 지위:** [`society-develop-proposal.md`](society-develop-proposal.md)(개발 기획서)의 하위 설계 문서. `docs/chofam-society-proposal.md`(비전 문서)와 [기획서 검토 의견](society-proposal-review.md)의 지적을 설계 전제로 반영한다.
-> **확정 조건:** 본 설계는 **예비 설계**다. society는 기존 저장소들(ethos·afo·mentor·a_guild·slime·terra)을 묶는 연합 계층이므로, **전체 저장소가 확정되는 시점에 본 문서를 재점검하여 확정판(v1.0)으로 승격**한다(§7 체크포인트). 그 전에는 통합 계약을 구현에 고정하지 않는다.
+> **확정됨:** §7 체크포인트를 [확정 결정서](society-confirmation.md)에서 점검하고 v1.0으로 승격했다(8항목 중 6 완료, 2 부분 완료 — 부분 완료분은 M2 조건으로 이월). **미결 대장(§6)의 임의 확정 금지가 해제된다.** 아래 §6 표의 결정 결과는 확정 결정서 §2가 기준이다.
 > **구현 방식:** society는 자체 UI를 만들지 않는다. **구현은 slime UI를 통해 진행**한다(I-1).
 > **기준일:** 2026-08-03, Asia/Seoul
 
@@ -145,20 +145,20 @@ erDiagram
 
 ## 6. 미결 결정 대장
 
-모두 **전체 저장소 확정 시점**에 결정한다. 그 전 임의 확정을 금지한다.
+**[확정 결정서](society-confirmation.md) §2에서 처리됐다.** 10건 중 8건 확정, 2건 명시적 연기.
 
-| # | 항목 | 현재 상태 | 결정에 필요한 입력 |
-|---|---|---|---|
-| D-1 | 기술 스택·배포 형태 | 미확정 | 회원 저장소들의 스택 분포(NestJS·node:http·Fastify·CLI 혼재)와 운영 주체 |
-| D-2 | 신원 연합 방식 | 미확정 (a_guild는 OIDC 기 사용) | 각 저장소 인증 표면, slime 세션 모델 |
-| D-3 | Federation Bus 구현 | 미확정 (Outbox 관례만 합의) | 이벤트 볼륨, 저장소별 소비 능력 |
-| D-4 | slime UI 계약 버전 | 미확정 | slime `slime.ui-intent/1.0` 계약의 확정 여부 |
-| D-5 | ethos Policy Gate 연동 형태 | 미확정 | ethos v1 API의 판정/질문 표면 |
-| D-6 | terra 지표 이벤트 스키마 | 미확정 | terra 아키텍처 S2 범위 확정 |
-| D-7 | Health·Legal·Tax 확보 방식 | 미확정 | 자체 구현 vs 외부 연동 방침 |
-| D-8 | 평판 집계식·공개 범위 | 미확정 | 커뮤니티 정책, 개인정보 검토 |
-| D-9 | 계약 체결 확인 방식 | 미확정 — MVP는 채널 내 참여자별 확인 + 감사 증적(검토 3) | 법적 효력 요구 수준, 외부 전자서명 연동 여부 |
-| D-10 | 에이전트 신원·버전 레지스트리 | 미확정 (Directory 확장 vs 별도) — slime 계약의 `agent.id/version/trustTier` 대응(검토 6) | slime UI Intent 계약 확정(D-4)과 연동 |
+| # | 항목 | 결정 |
+|---|---|---|
+| D-1 | 기술 스택·배포 형태 | **확정** — TypeScript, 자체 서버 compose |
+| D-2 | 신원 연합 방식 | **확정** — 독립 발급자 + `(issuer, sub)` → `user_id` 매핑 |
+| D-3 | Federation Bus 구현 | **확정** — PostgreSQL Outbox + 폴링 |
+| D-4 | slime UI 계약 버전 | **해소** — 계약 확정, 요청서 v0.5 합의 |
+| D-5 | ethos Policy Gate 연동 형태 | **확정** — Gate는 ethos를 호출하지 않는다. C3 자문 경로만 |
+| D-6 | terra 지표 이벤트 스키마 | **확정** — `society.event/1.0` (결정서 §3) |
+| D-7 | Health·Legal·Tax 확보 방식 | **기각** — 비추진 목록으로 이동 |
+| D-8 | 평판 집계식·공개 범위 | **부분** — 공개 범위 확정, 집계식은 **M3 전으로 연기** |
+| D-9 | 계약 체결 확인 방식 | **확정** — 채널 내 확인 + 감사 증적. 외부 전자서명은 비추진 |
+| D-10 | 에이전트 신원·버전 레지스트리 | **확정** — Directory 확장 |
 
 ## 7. 아키텍처 확정 체크포인트
 
