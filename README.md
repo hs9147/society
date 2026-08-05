@@ -6,6 +6,7 @@ CHOFAM Society — 파티의 전 생애주기가 진행되는, 사람과 에이�
 
 | 문서 | 내용 |
 |---|---|
+| [**업무지시서**](docs/work-order.md) | **실행 단위 · 착수 조건 · 완료 기준 · 차단 관계** |
 | [**확정 결정서**](docs/society-confirmation.md) | **v1.0 확정 근거** — 체크포인트 점검, 미결 대장 10건 처리, Federation Bus 이벤트 계약 `society.event/1.0` |
 | [개발 기획서 v1.0](docs/society-develop-proposal.md) | 메신저 제품 정의, 채널 모델(C1~C4), 저장소 역할 분담, MVP 로드맵 |
 | [아키텍처 설계 v1.0](docs/society-architecture.md) | 불변 조건, 연합 계층 구성, 파티 상태 기계 |
