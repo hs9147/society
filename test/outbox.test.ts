@@ -19,6 +19,9 @@ let endpoint = ''
 
 before(async () => {
   await migrate()
+  // drainOutbox는 배치(기본 50건)로 나간다. 이전 실행이 남긴 pending이 앞자리를
+  // 차지하면 이번 실행의 이벤트가 배치에 들어오지 못한다
+  await pool.query('truncate outbox')
 
   terra = createServer((request, response) => {
     let raw = ''

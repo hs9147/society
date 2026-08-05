@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { ping } from './db.js'
+import { getParticipant, listAgents, register } from './directory.js'
 import { DomainError } from './errors.js'
 import {
   type FileRef,
@@ -22,6 +23,7 @@ import {
   listTransitions,
   transition,
 } from './party.js'
+import { listDecisions } from './policy-gate.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
 const isNonEmptyString = (value: unknown): value is string =>
@@ -151,6 +153,43 @@ export const buildServer = (): FastifyInstance => {
     const { partyId } = request.params as { partyId: string }
     return reply.send(await listTransitions(partyId))
   })
+
+  app.get('/parties/:partyId/gate-decisions', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    return reply.send(await listDecisions(partyId))
+  })
+
+  // S-6 Directory — 참여자를 소유한다. 에이전트는 참여자의 한 종류다
+  app.post('/participants', async (request, reply) => {
+    const body = (request.body ?? {}) as Record<string, unknown>
+    const kind = body['kind']
+    if (kind !== 'person' && kind !== 'agent') {
+      throw new DomainError('kind는 person 또는 agent다', 400)
+    }
+    if (!isNonEmptyString(body['displayName'])) throw new DomainError('displayName이 없다', 400)
+
+    const optional = (field: string): string | undefined =>
+      isNonEmptyString(body[field]) ? body[field] : undefined
+
+    return reply.code(201).send(
+      await register({
+        kind,
+        displayName: body['displayName'],
+        ...(optional('orgRef') !== undefined && { orgRef: optional('orgRef') as string }),
+        ...(optional('profileRef') !== undefined && { profileRef: optional('profileRef') as string }),
+        ...(optional('ansName') !== undefined && { ansName: optional('ansName') as string }),
+        ...(optional('trustTier') !== undefined && { trustTier: optional('trustTier') as string }),
+      }),
+    )
+  })
+
+  app.get('/participants/:participantId', async (request, reply) => {
+    const { participantId } = request.params as { participantId: string }
+    return reply.send(await getParticipant(participantId))
+  })
+
+  // endpoint는 저장된 값이 아니라 고정 목록에서 해석한 결과다 (결정서 §9.4-4)
+  app.get('/agents', async (_request, reply) => reply.send(await listAgents()))
 
   // F6 — 지금 가능한 전이를 slime의 UI Intent Proposal로 노출한다 (I-1)
   app.get('/parties/:partyId/ui-intents', async (request, reply) => {
