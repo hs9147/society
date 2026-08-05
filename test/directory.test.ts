@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict'
+import { after, before, test } from 'node:test'
+import { pool } from '../src/db.js'
+import { migrate } from '../src/migrate.js'
+import { buildServer } from '../src/server.js'
+
+const app = buildServer()
+
+before(async () => {
+  await migrate()
+  // ANS 이름이 유일하므로 반복 실행하려면 비우고 시작해야 한다
+  await pool.query('truncate participant')
+})
+
+after(async () => {
+  await app.close()
+  await pool.end()
+})
+
+/** 1차 고정 목록 — 테스트 환경의 AGENT_ENDPOINTS와 같은 값이어야 한다 */
+const AGENTS = [
+  { ansName: 'afo.chofam.ans', displayName: 'afo' },
+  { ansName: 'mentor.chofam.ans', displayName: 'mentor' },
+  { ansName: 'ethos.chofam.ans', displayName: 'ethos' },
+]
+
+test('에이전트 3종이 Directory에 등록되고 고정 목록으로 endpoint가 해석된다', async () => {
+  for (const agent of AGENTS) {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/participants',
+      payload: { kind: 'agent', displayName: agent.displayName, ansName: agent.ansName, trustTier: 'family' },
+    })
+    assert.equal(response.statusCode, 201)
+  }
+
+  const agents = (await app.inject({ method: 'GET', url: '/agents' })).json() as {
+    ansName: string
+    endpoint: string | null
+    trustTier: string
+  }[]
+
+  assert.equal(agents.length, 3)
+  for (const agent of agents) {
+    assert.ok(agent.endpoint, `${agent.ansName}의 endpoint가 해석되지 않았다`)
+    assert.match(agent.endpoint, /^http/)
+    assert.equal(agent.trustTier, 'family')
+  }
+})
+
+test('Directory는 Agent Card URL·endpoint를 보유하지 않는다', async () => {
+  const { rows } = await pool.query<{ column_name: string }>(
+    `select column_name from information_schema.columns
+      where table_schema = 'public' and table_name = 'participant'`,
+  )
+  const columns = rows.map((row) => row.column_name)
+
+  for (const column of columns) {
+    assert.ok(!/endpoint|card|url/i.test(column), `Directory가 ${column}을 보유한다`)
+  }
+  assert.ok(columns.includes('ans_name'), 'ANS 이름을 보유해야 한다')
+  assert.ok(columns.includes('trust_tier'), 'trustTier는 society가 부여한다')
+})
+
+test('사람도 같은 Directory가 소유한다 — 별도 레지스트리가 없다', async () => {
+  const created = (
+    await app.inject({
+      method: 'POST',
+      url: '/participants',
+      payload: { kind: 'person', displayName: '앨리스', orgRef: 'a_guild://orgs/7' },
+    })
+  ).json() as { id: string; kind: string }
+  assert.equal(created.kind, 'person')
+
+  const fetched = (
+    await app.inject({ method: 'GET', url: `/participants/${created.id}` })
+  ).json() as { kind: string; orgRef: string; ansName: string | null }
+
+  assert.equal(fetched.kind, 'person')
+  assert.equal(fetched.orgRef, 'a_guild://orgs/7')
+  assert.equal(fetched.ansName, null)
+})
+
+test('에이전트는 ansName과 trustTier가 있어야 한다', async () => {
+  const missing = await app.inject({
+    method: 'POST',
+    url: '/participants',
+    payload: { kind: 'agent', displayName: '이름만' },
+  })
+  assert.equal(missing.statusCode, 400)
+
+  const person = await app.inject({
+    method: 'POST',
+    url: '/participants',
+    payload: { kind: 'person', displayName: '밥', ansName: 'bob.ans', trustTier: 'family' },
+  })
+  assert.equal(person.statusCode, 400)
+})
+
+test('고정 목록에 없는 ANS 이름은 endpoint가 해석되지 않는다', async () => {
+  await app.inject({
+    method: 'POST',
+    url: '/participants',
+    payload: {
+      kind: 'agent',
+      displayName: '미등재',
+      ansName: 'unknown.chofam.ans',
+      trustTier: 'external',
+    },
+  })
+
+  const agents = (await app.inject({ method: 'GET', url: '/agents' })).json() as {
+    ansName: string
+    endpoint: string | null
+  }[]
+  const unknown = agents.find((agent) => agent.ansName === 'unknown.chofam.ans')
+  assert.equal(unknown?.endpoint, null)
+})

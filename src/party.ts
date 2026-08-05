@@ -4,6 +4,7 @@ import { pool, transaction } from './db.js'
 import { DomainError } from './errors.js'
 import { appendSystemMessage, joinChannel, openChannel } from './messaging.js'
 import { enqueue } from './outbox.js'
+import { evaluateTransition } from './policy-gate.js'
 import { pid } from './pseudonym.js'
 
 export type PartyState =
@@ -157,12 +158,41 @@ const assertGuard = async (
   }
 }
 
+/**
+ * 정책 게이트를 전이 트랜잭션 **밖에서** 먼저 돌린다 (S-8).
+ * 거부되면 전이 트랜잭션은 롤백되는데, 판정 기록이 그 안에 있으면 함께
+ * 사라져 "판정 기록이 남는다"가 성립하지 않는다.
+ *
+ * 상태 기계가 애초에 막는 전이는 판정 대상이 아니다 — 그건 정책이 아니라
+ * 구조의 문제다. 전이 트랜잭션이 파티 행을 잠그고 상태를 다시 확인하므로
+ * 판정과 적용 사이에 상태가 바뀌면 거기서 걸린다.
+ */
+const runGate = async (partyId: string, to: PartyState): Promise<void> => {
+  const { rows } = await pool.query<{ state: PartyState }>(
+    'select state from party where id = $1',
+    [partyId],
+  )
+  const from = rows[0]?.state
+  if (!from || !ALLOWED_TRANSITIONS[from].includes(to)) return
+
+  const decision = await transaction((client) => evaluateTransition(client, partyId, from, to))
+  if (decision.allowed) return
+
+  const reasons = decision.findings
+    .filter((finding) => !finding.passed)
+    .map((finding) => `${finding.rule}(${finding.detail})`)
+    .join(', ')
+  throw new DomainError(`정책 게이트가 전이를 막았다 — ${reasons}`, 409)
+}
+
 export const transition = async (
   partyId: string,
   to: PartyState,
   evidence?: Evidence,
-): Promise<{ from: PartyState; to: PartyState }> =>
-  transaction(async (client) => {
+): Promise<{ from: PartyState; to: PartyState }> => {
+  await runGate(partyId, to)
+
+  return transaction(async (client) => {
     const party = await loadParty(client, partyId)
     const from = party.state
 
@@ -200,6 +230,7 @@ export const transition = async (
 
     return { from, to }
   })
+}
 
 export type PartyView = {
   id: string
