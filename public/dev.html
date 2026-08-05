@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <title>society — 개발용 최소 뷰</title>
+    <style>
+      body { font: 14px/1.6 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+      h1 { font-size: 1.1rem; }
+      .warn { background: #fff4e5; border-left: 3px solid #e08a00; padding: .6rem .8rem; }
+      section { border-top: 1px solid #ddd; padding-top: 1rem; margin-top: 1rem; }
+      button { padding: .3rem .7rem; margin: .15rem .15rem .15rem 0; cursor: pointer; }
+      button.verified { border: 2px solid #b00; }
+      input { padding: .3rem; }
+      #log { background: #f6f6f6; padding: .6rem; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px; max-height: 16rem; overflow: auto; }
+      .state { font-weight: 700; }
+    </style>
+  </head>
+  <body>
+    <h1>society — 개발용 최소 뷰</h1>
+    <p class="warn">
+      S-3 검증 수단이다. <strong>출시 표면은 slime이며(I-1) 이 뷰는 폐기 전제다.</strong>
+      전이 버튼은 <code>/parties/:id/ui-intents</code>가 돌려준 UI Intent Proposal로만 그린다 —
+      빨간 테두리는 <code>adaptationCeiling: verified</code>(고위험)다.
+    </p>
+
+    <section>
+      <input id="roles" value="도안,채색" size="30" />
+      <button onclick="createParty()">파티 생성</button>
+      <div>파티 <span id="partyId">—</span> · 채널 <span id="channelId">—</span></div>
+      <div>상태 <span class="state" id="state">—</span></div>
+    </section>
+
+    <section>
+      <div id="roleList"></div>
+      <input id="member" placeholder="참여자" />
+      <button onclick="confirmContract()">체결 확인</button>
+    </section>
+
+    <section>
+      <div id="intents"></div>
+      <input id="evidenceRef" placeholder="증적 ref" />
+      <input id="evidenceHash" placeholder="증적 hash" />
+    </section>
+
+    <section>
+      <input id="author" placeholder="작성자" />
+      <input id="body" placeholder="메시지" size="30" />
+      <button onclick="post()">전송</button>
+      <div id="log"></div>
+    </section>
+
+    <script>
+      let partyId = null
+      let channelId = null
+
+      const call = async (method, url, body) => {
+        const response = await fetch(url, {
+          method,
+          headers: body ? { 'content-type': 'application/json' } : {},
+          body: body ? JSON.stringify(body) : undefined,
+        })
+        const text = await response.text()
+        if (!response.ok) log(`${response.status} ${text}`)
+        return text ? JSON.parse(text) : null
+      }
+
+      const log = (line) => {
+        document.getElementById('log').textContent = line + '\n' + document.getElementById('log').textContent
+      }
+
+      async function createParty() {
+        const roles = document.getElementById('roles').value.split(',').map((r) => r.trim()).filter(Boolean)
+        const created = await call('POST', '/parties', { roles })
+        if (!created?.partyId) return
+        partyId = created.partyId
+        channelId = created.channelId
+        document.getElementById('partyId').textContent = partyId
+        document.getElementById('channelId').textContent = channelId
+        await refresh()
+      }
+
+      async function refresh() {
+        if (!partyId) return
+        const party = await call('GET', `/parties/${partyId}`)
+        document.getElementById('state').textContent = party.state
+
+        document.getElementById('roleList').innerHTML = party.roles
+          .map((role) => `${role.roleKey}: ${role.filledBy ?? '<input id="fill-' + role.roleKey + '" placeholder="참여자"><button onclick="fill(\'' + role.roleKey + '\')">충원</button>'}`)
+          .join('<br>')
+
+        const intents = await call('GET', `/parties/${partyId}/ui-intents`)
+        document.getElementById('intents').innerHTML = intents.length
+          ? intents.map((intent, index) =>
+              `<button class="${intent.adaptationCeiling}" onclick="act(${index})">${intent.label}</button>`,
+            ).join('')
+          : '<em>더 갈 수 있는 전이가 없다</em>'
+        window.__intents = intents
+        await load()
+      }
+
+      async function fill(roleKey) {
+        const filledBy = document.getElementById(`fill-${roleKey}`).value
+        await call('PUT', `/parties/${partyId}/roles/${roleKey}`, { filledBy })
+        await refresh()
+      }
+
+      async function confirmContract() {
+        await call('POST', `/parties/${partyId}/confirmations`, {
+          participantRef: document.getElementById('member').value,
+        })
+        await refresh()
+      }
+
+      async function act(index) {
+        const intent = window.__intents[index]
+        const body = { ...intent.action.body }
+        if (intent.requires.includes('evidence')) {
+          body.evidence = {
+            ref: document.getElementById('evidenceRef').value,
+            hash: document.getElementById('evidenceHash').value,
+          }
+        }
+        await call(intent.action.method, intent.action.href, body)
+        await refresh()
+      }
+
+      async function post() {
+        await call('POST', `/channels/${channelId}/messages`, {
+          authorRef: document.getElementById('author').value,
+          body: document.getElementById('body').value,
+        })
+        await load()
+      }
+
+      async function load() {
+        if (!channelId) return
+        const messages = await call('GET', `/channels/${channelId}/messages`)
+        document.getElementById('log').textContent = messages
+          .map((message) => `[${message.authorKind}${message.systemEvent ? '/' + message.systemEvent : ''}] ${message.authorRef ?? ''} ${message.body}`)
+          .reverse()
+          .join('\n')
+      }
+    </script>
+  </body>
+</html>

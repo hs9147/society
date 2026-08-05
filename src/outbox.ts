@@ -1,0 +1,172 @@
+import type { PoolClient } from 'pg'
+import { pool } from './db.js'
+import { uuidv7 } from './uuidv7.js'
+
+/**
+ * F5a — 계약 `society.event/1.0` (확정 결정서 §3).
+ *
+ * 계약은 5종을 전부 정의한다. M1이 실제로 발신하는 것은 2종이며 나머지 셋은
+ * 발생원(S-7b·S-9·S-10)이 도착할 때 배선한다 — terra는 그때까지 0행을
+ * 정상으로 받는다.
+ */
+export const EVENT_TYPES = [
+  'society.party.transition',
+  'society.party.membership',
+  'society.recruitment',
+  'society.evaluation.completed',
+  'society.agent.consult',
+] as const
+
+export type SocietyEventType = (typeof EVENT_TYPES)[number]
+
+export const M1_EMITTED: SocietyEventType[] = [
+  'society.party.transition',
+  'society.party.membership',
+]
+
+/** CloudEvents 1.0 구조화 모드 */
+export type Envelope = {
+  specversion: '1.0'
+  id: string
+  source: 'society'
+  type: SocietyEventType
+  time: string
+  subject: string | null
+  datacontenttype: 'application/json'
+  dataschema: 'society.event/1.0'
+  data: Record<string, unknown>
+}
+
+/**
+ * 호출자의 트랜잭션에 실린다 — 전이 기록과 같은 커밋에 들어가야 하기 때문이다.
+ * 커밋이 실패하면 이벤트도 남지 않는다. 이벤트는 재생성되지 않으므로
+ * 이 원자성이 F5a의 핵심이다.
+ */
+export const enqueue = async (
+  client: PoolClient,
+  type: SocietyEventType,
+  subject: string | null,
+  data: Record<string, unknown>,
+): Promise<string> => {
+  const id = uuidv7()
+  await client.query(
+    'insert into outbox (id, type, subject, data) values ($1, $2, $3, $4)',
+    [id, type, subject, JSON.stringify(data)],
+  )
+  return id
+}
+
+type OutboxRow = {
+  id: string
+  type: SocietyEventType
+  subject: string | null
+  time: Date
+  data: Record<string, unknown>
+}
+
+export const buildEnvelope = (row: OutboxRow): Envelope => ({
+  specversion: '1.0',
+  id: row.id,
+  source: 'society',
+  type: row.type,
+  time: row.time.toISOString(),
+  subject: row.subject,
+  datacontenttype: 'application/json',
+  dataschema: 'society.event/1.0',
+  data: row.data,
+})
+
+export type DrainResult = { sent: number; rejected: number; deferred: number }
+
+/**
+ * Outbox 워커의 1회분. terra에 A2A `message/send`로 보낸다.
+ * 전송 바인딩은 JSON-RPC 2.0이다 — 단일 호스트·저볼륨이므로 기본값이다.
+ *
+ * 거부(JSON-RPC error)는 영구 실패다. 재시도하지 않고 rejected로 옮긴다.
+ * 일시 오류(네트워크·5xx)는 pending으로 남겨 다음 주기에 다시 시도한다.
+ *
+ * 거부분의 재전송은 배선하지 않았다 — 새 `id`를 쓰면 `time`과 `id`의 순서
+ * 일치 전제가 어긋난다(2차 질의 Q2-1). 확정 전까지 rejected에 쌓아 둔다.
+ */
+export const drainOutbox = async (endpoint: string, limit = 50): Promise<DrainResult> => {
+  const { rows } = await pool.query<OutboxRow>(
+    "select id, type, subject, time, data from outbox where status = 'pending' order by id limit $1",
+    [limit],
+  )
+
+  const result: DrainResult = { sent: 0, rejected: 0, deferred: 0 }
+
+  for (const row of rows) {
+    const envelope = buildEnvelope(row)
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: row.id,
+          method: 'message/send',
+          params: {
+            message: {
+              role: 'agent',
+              // 같은 이벤트를 다시 보내도 같은 값이다 — terra Ingest의 중복 제거 키
+              messageId: row.id,
+              parts: [{ kind: 'data', data: envelope }],
+            },
+          },
+        }),
+      })
+
+      if (!response.ok) {
+        await defer(row.id, `HTTP ${response.status}`)
+        result.deferred += 1
+        continue
+      }
+
+      const body = (await response.json()) as { error?: { message?: string } }
+      if (body.error) {
+        await pool.query(
+          "update outbox set status = 'rejected', last_error = $2, attempts = attempts + 1 where id = $1",
+          [row.id, body.error.message ?? '거부'],
+        )
+        result.rejected += 1
+        continue
+      }
+
+      await pool.query(
+        "update outbox set status = 'sent', sent_at = now(), attempts = attempts + 1 where id = $1",
+        [row.id],
+      )
+      result.sent += 1
+    } catch (error) {
+      await defer(row.id, error instanceof Error ? error.message : String(error))
+      result.deferred += 1
+    }
+  }
+
+  return result
+}
+
+const defer = async (id: string, reason: string): Promise<void> => {
+  await pool.query('update outbox set attempts = attempts + 1, last_error = $2 where id = $1', [
+    id,
+    reason,
+  ])
+}
+
+/** 별도 프로세스를 두지 않는다 — 같은 프로세스 내 스케줄러다 (업무지시서 S-1) */
+export const startOutboxWorker = (endpoint: string, intervalMs: number): (() => void) => {
+  let running = false
+
+  const timer = setInterval(() => {
+    if (running) return
+    running = true
+    drainOutbox(endpoint)
+      .catch(() => undefined)
+      .finally(() => {
+        running = false
+      })
+  }, intervalMs)
+
+  return () => clearInterval(timer)
+}

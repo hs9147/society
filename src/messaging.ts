@@ -1,0 +1,161 @@
+import { randomUUID } from 'node:crypto'
+import type { PoolClient } from 'pg'
+import { pool, transaction } from './db.js'
+import { DomainError } from './errors.js'
+import { enqueue } from './outbox.js'
+import { pid } from './pseudonym.js'
+
+export type ChannelKind = 'C1' | 'C2' | 'C3' | 'C4'
+export type MemberKind = 'person' | 'agent'
+
+/** 파일은 참조·해시만 다룬다. 원본 바이트는 받지도 저장하지도 않는다 (I-2) */
+export type FileRef = { ref: string; hash: string }
+
+export type Message = {
+  seq: number
+  id: string
+  authorKind: 'user' | 'system' | 'agent'
+  authorRef: string | null
+  body: string
+  systemEvent: 'membership' | 'transition' | null
+  file: FileRef | null
+  createdAt: Date
+}
+
+/** 시스템 메시지를 남기고 그 id를 돌려준다 — 전이는 이 id로 상호 참조한다 (아키텍처 §5) */
+export const appendSystemMessage = async (
+  client: PoolClient,
+  channelId: string,
+  event: 'membership' | 'transition',
+  body: string,
+): Promise<string> => {
+  const id = randomUUID()
+  await client.query(
+    `insert into message (id, channel_id, author_kind, body, system_event)
+     values ($1, $2, 'system', $3, $4)`,
+    [id, channelId, body, event],
+  )
+  return id
+}
+
+export const openChannel = async (
+  kind: ChannelKind,
+  client?: PoolClient,
+  partyId?: string,
+): Promise<string> => {
+  const id = randomUUID()
+  const query = 'insert into channel (id, kind, party_id) values ($1, $2, $3)'
+  await (client ?? pool).query(query, [id, kind, partyId ?? null])
+  return id
+}
+
+const requireChannel = async (client: PoolClient, channelId: string): Promise<void> => {
+  const { rowCount } = await client.query('select 1 from channel where id = $1', [channelId])
+  if (rowCount === 0) throw new DomainError('채널이 없다', 404)
+}
+
+export const joinChannel = async (
+  channelId: string,
+  memberKind: MemberKind,
+  memberRef: string,
+  client?: PoolClient,
+): Promise<void> => {
+  const run = async (tx: PoolClient): Promise<void> => {
+    await requireChannel(tx, channelId)
+    await tx.query(
+      `insert into channel_member (channel_id, member_kind, member_ref)
+       values ($1, $2, $3)
+       on conflict (channel_id, member_ref)
+       do update set left_at = null, joined_at = now()`,
+      [channelId, memberKind, memberRef],
+    )
+    await appendSystemMessage(tx, channelId, 'membership', `${memberRef} 참여`)
+  }
+  return client ? run(client) : transaction(run)
+}
+
+export const leaveChannel = async (channelId: string, memberRef: string): Promise<void> =>
+  transaction(async (client) => {
+    const { rowCount } = await client.query(
+      'update channel_member set left_at = now() where channel_id = $1 and member_ref = $2 and left_at is null',
+      [channelId, memberRef],
+    )
+    if (rowCount === 0) throw new DomainError('참여 중인 구성원이 아니다', 404)
+    await appendSystemMessage(client, channelId, 'membership', `${memberRef} 탈퇴`)
+
+    // 역할 보유자가 파티 채널을 떠나면 중도 이탈이다 — 중도이탈률의 근거가 된다
+    const { rows } = await client.query<{ party_id: string; role_key: string }>(
+      `select c.party_id, r.role_key
+         from channel c
+         join party_role r on r.party_id = c.party_id and r.filled_by = $2
+        where c.id = $1 and c.party_id is not null`,
+      [channelId, memberRef],
+    )
+    const withdrawn = rows[0]
+    if (withdrawn) {
+      await enqueue(client, 'society.party.membership', pid('party', withdrawn.party_id), {
+        partyPid: pid('party', withdrawn.party_id),
+        participantPid: pid('participant', memberRef),
+        roleKey: withdrawn.role_key,
+        action: 'left',
+        reason: 'withdrew',
+      })
+    }
+  })
+
+export const postMessage = async (
+  channelId: string,
+  authorRef: string,
+  body: string,
+  file?: FileRef,
+): Promise<{ id: string; seq: number }> => {
+  const { rowCount } = await pool.query(
+    'select 1 from channel_member where channel_id = $1 and member_ref = $2 and left_at is null',
+    [channelId, authorRef],
+  )
+  if (rowCount === 0) throw new DomainError('채널 구성원이 아니다', 403)
+
+  const id = randomUUID()
+  const { rows } = await pool.query<{ seq: string }>(
+    `insert into message (id, channel_id, author_kind, author_ref, body, file_ref, file_hash)
+     values ($1, $2, 'user', $3, $4, $5, $6)
+     returning seq`,
+    [id, channelId, authorRef, body, file?.ref ?? null, file?.hash ?? null],
+  )
+  const seq = rows[0]?.seq
+  if (seq === undefined) throw new DomainError('메시지 적재에 실패했다', 500)
+  return { id, seq: Number(seq) }
+}
+
+type MessageRow = {
+  seq: string
+  id: string
+  author_kind: Message['authorKind']
+  author_ref: string | null
+  body: string
+  system_event: Message['systemEvent']
+  file_ref: string | null
+  file_hash: string | null
+  created_at: Date
+}
+
+export const listMessages = async (channelId: string, after = 0): Promise<Message[]> => {
+  const { rows } = await pool.query<MessageRow>(
+    `select seq, id, author_kind, author_ref, body, system_event, file_ref, file_hash, created_at
+       from message
+      where channel_id = $1 and seq > $2
+      order by seq`,
+    [channelId, after],
+  )
+
+  return rows.map((row) => ({
+    seq: Number(row.seq),
+    id: row.id,
+    authorKind: row.author_kind,
+    authorRef: row.author_ref,
+    body: row.body,
+    systemEvent: row.system_event,
+    file: row.file_ref && row.file_hash ? { ref: row.file_ref, hash: row.file_hash } : null,
+    createdAt: row.created_at,
+  }))
+}
