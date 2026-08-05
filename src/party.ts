@@ -1,0 +1,241 @@
+import { randomUUID } from 'node:crypto'
+import type { PoolClient } from 'pg'
+import { pool, transaction } from './db.js'
+import { DomainError } from './errors.js'
+import { appendSystemMessage, joinChannel, openChannel } from './messaging.js'
+
+export type PartyState =
+  | 'Draft'
+  | 'Recruiting'
+  | 'Contracting'
+  | 'Executing'
+  | 'Delivered'
+  | 'Evaluating'
+  | 'Settling'
+  | 'Completed'
+  | 'Cancelled'
+
+/** 증적은 참조·해시만 담는다 — 원본은 보관하지 않는다 (I-2) */
+export type Evidence = { ref: string; hash: string }
+
+/**
+ * 아키텍처 §4의 전이. 취소·검수 반려 경로를 포함한다.
+ * Delivered → Executing(검수 반려)은 terra의 검수 반려율이 산출되는 유일한 근거다.
+ */
+export const ALLOWED_TRANSITIONS: Record<PartyState, PartyState[]> = {
+  Draft: ['Recruiting', 'Cancelled'],
+  Recruiting: ['Contracting', 'Cancelled'],
+  Contracting: ['Executing'],
+  Executing: ['Delivered'],
+  Delivered: ['Evaluating', 'Executing'],
+  Evaluating: ['Settling'],
+  Settling: ['Completed'],
+  Completed: [],
+  Cancelled: [],
+}
+
+export const createParty = async (
+  roleKeys: string[],
+): Promise<{ partyId: string; channelId: string }> =>
+  transaction(async (client) => {
+    if (roleKeys.length === 0) throw new DomainError('역할이 최소 1개 필요하다', 400)
+
+    const partyId = randomUUID()
+    await client.query("insert into party (id, state) values ($1, 'Draft')", [partyId])
+
+    for (const roleKey of roleKeys) {
+      await client.query('insert into party_role (party_id, role_key) values ($1, $2)', [
+        partyId,
+        roleKey,
+      ])
+    }
+
+    // 파티 생성 시 C1 채널이 자동 개설되고 파티와 1:1 대응한다 (개발 기획서 §3)
+    const channelId = await openChannel('C1', client, partyId)
+    return { partyId, channelId }
+  })
+
+const loadParty = async (
+  client: PoolClient,
+  partyId: string,
+): Promise<{ state: PartyState; channelId: string }> => {
+  const { rows } = await client.query<{ state: PartyState; channel_id: string }>(
+    `select p.state, c.id as channel_id
+       from party p join channel c on c.party_id = p.id
+      where p.id = $1
+      for update of p`,
+    [partyId],
+  )
+  const row = rows[0]
+  if (!row) throw new DomainError('파티가 없다', 404)
+  return { state: row.state, channelId: row.channel_id }
+}
+
+export const fillRole = async (
+  partyId: string,
+  roleKey: string,
+  filledBy: string,
+): Promise<void> =>
+  transaction(async (client) => {
+    const party = await loadParty(client, partyId)
+    if (party.state !== 'Recruiting') {
+      throw new DomainError('역할 충원은 Recruiting에서만 가능하다', 409)
+    }
+
+    const { rowCount } = await client.query(
+      'update party_role set filled_by = $1 where party_id = $2 and role_key = $3',
+      [filledBy, partyId, roleKey],
+    )
+    if (rowCount === 0) throw new DomainError('역할이 없다', 404)
+
+    // 선발자가 파티 채널에 합류한다 (개발 기획서 F4)
+    await joinChannel(party.channelId, 'person', filledBy, client)
+  })
+
+export const confirm = async (partyId: string, participantRef: string): Promise<void> =>
+  transaction(async (client) => {
+    const party = await loadParty(client, partyId)
+    if (party.state !== 'Contracting') {
+      throw new DomainError('체결 확인은 Contracting에서만 가능하다', 409)
+    }
+
+    const { rowCount } = await client.query(
+      'select 1 from party_role where party_id = $1 and filled_by = $2',
+      [partyId, participantRef],
+    )
+    if (rowCount === 0) throw new DomainError('역할 보유자가 아니다', 403)
+
+    await client.query(
+      `insert into party_confirmation (party_id, participant_ref) values ($1, $2)
+       on conflict do nothing`,
+      [partyId, participantRef],
+    )
+    await appendSystemMessage(client, party.channelId, 'transition', `${participantRef} 체결 확인`)
+  })
+
+const assertGuard = async (
+  client: PoolClient,
+  partyId: string,
+  from: PartyState,
+  to: PartyState,
+  evidence?: Evidence,
+): Promise<void> => {
+  // Draft → Recruiting은 M1에서 무판정 통과다. Policy Gate는 S-8(M2)에서 삽입한다.
+  if (from === 'Recruiting' && to === 'Contracting') {
+    const { rows } = await client.query<{ unfilled: string }>(
+      'select count(*) as unfilled from party_role where party_id = $1 and filled_by is null',
+      [partyId],
+    )
+    if (Number(rows[0]?.unfilled) > 0) throw new DomainError('역할이 충원되지 않았다', 409)
+  }
+
+  if (from === 'Contracting' && to === 'Executing') {
+    const { rows } = await client.query<{ pending: string }>(
+      `select count(*) as pending
+         from party_role r
+    left join party_confirmation c
+           on c.party_id = r.party_id and c.participant_ref = r.filled_by
+        where r.party_id = $1 and c.participant_ref is null`,
+      [partyId],
+    )
+    if (Number(rows[0]?.pending) > 0) throw new DomainError('전 참여자의 확인이 없다', 409)
+  }
+
+  // 인간이 외부 채널에서 실행한 확인 증적이 제출되어야 전이한다
+  if (from === 'Settling' && to === 'Completed' && !evidence) {
+    throw new DomainError('정산 실행 확인 증적이 필요하다', 409)
+  }
+}
+
+export const transition = async (
+  partyId: string,
+  to: PartyState,
+  evidence?: Evidence,
+): Promise<{ from: PartyState; to: PartyState }> =>
+  transaction(async (client) => {
+    const party = await loadParty(client, partyId)
+    const from = party.state
+
+    if (!ALLOWED_TRANSITIONS[from].includes(to)) {
+      throw new DomainError(`${from} → ${to} 전이는 허용되지 않는다`, 409)
+    }
+    await assertGuard(client, partyId, from, to, evidence)
+
+    const messageId = await appendSystemMessage(
+      client,
+      party.channelId,
+      'transition',
+      `${from} → ${to}`,
+    )
+    await client.query(
+      `insert into transition_event
+         (id, party_id, from_state, to_state, evidence_ref, evidence_hash, message_id)
+       values ($1, $2, $3, $4, $5, $6, $7)`,
+      [randomUUID(), partyId, from, to, evidence?.ref ?? null, evidence?.hash ?? null, messageId],
+    )
+    await client.query('update party set state = $1 where id = $2', [to, partyId])
+
+    return { from, to }
+  })
+
+export type PartyView = {
+  id: string
+  state: PartyState
+  channelId: string
+  roles: { roleKey: string; filledBy: string | null }[]
+}
+
+export const getParty = async (partyId: string): Promise<PartyView> => {
+  const { rows } = await pool.query<{ state: PartyState; channel_id: string }>(
+    'select p.state, c.id as channel_id from party p join channel c on c.party_id = p.id where p.id = $1',
+    [partyId],
+  )
+  const party = rows[0]
+  if (!party) throw new DomainError('파티가 없다', 404)
+
+  const roles = await pool.query<{ role_key: string; filled_by: string | null }>(
+    'select role_key, filled_by from party_role where party_id = $1 order by role_key',
+    [partyId],
+  )
+
+  return {
+    id: partyId,
+    state: party.state,
+    channelId: party.channel_id,
+    roles: roles.rows.map((row) => ({ roleKey: row.role_key, filledBy: row.filled_by })),
+  }
+}
+
+export type TransitionRecord = {
+  from: PartyState
+  to: PartyState
+  evidence: Evidence | null
+  messageId: string
+  occurredAt: Date
+}
+
+export const listTransitions = async (partyId: string): Promise<TransitionRecord[]> => {
+  const { rows } = await pool.query<{
+    from_state: PartyState
+    to_state: PartyState
+    evidence_ref: string | null
+    evidence_hash: string | null
+    message_id: string
+    occurred_at: Date
+  }>(
+    `select from_state, to_state, evidence_ref, evidence_hash, message_id, occurred_at
+       from transition_event where party_id = $1 order by occurred_at, id`,
+    [partyId],
+  )
+
+  return rows.map((row) => ({
+    from: row.from_state,
+    to: row.to_state,
+    evidence:
+      row.evidence_ref && row.evidence_hash
+        ? { ref: row.evidence_ref, hash: row.evidence_hash }
+        : null,
+    messageId: row.message_id,
+    occurredAt: row.occurred_at,
+  }))
+}

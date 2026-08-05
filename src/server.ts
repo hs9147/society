@@ -1,33 +1,44 @@
 import Fastify, { type FastifyInstance } from 'fastify'
 import { ping } from './db.js'
+import { DomainError } from './errors.js'
 import {
   type FileRef,
   type MemberKind,
-  MessagingError,
   joinChannel,
   leaveChannel,
   listMessages,
   openChannel,
   postMessage,
 } from './messaging.js'
+import {
+  type Evidence,
+  type PartyState,
+  confirm,
+  createParty,
+  fillRole,
+  getParty,
+  listTransitions,
+  transition,
+} from './party.js'
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0
 
-const readFileRef = (value: unknown): FileRef | undefined => {
+/** 참조·해시 쌍만 받는다. 원본 바이트는 어떤 경로로도 받지 않는다 (I-2) */
+const readRefPair = (value: unknown, field: string): FileRef | undefined => {
   if (value === undefined || value === null) return undefined
-  const file = value as Record<string, unknown>
-  if (!isNonEmptyString(file['ref']) || !isNonEmptyString(file['hash'])) {
-    throw new MessagingError('file은 ref와 hash를 함께 준다 — 원본 바이트는 받지 않는다', 400)
+  const pair = value as Record<string, unknown>
+  if (!isNonEmptyString(pair['ref']) || !isNonEmptyString(pair['hash'])) {
+    throw new DomainError(`${field}는 ref와 hash를 함께 준다 — 원본 바이트는 받지 않는다`, 400)
   }
-  return { ref: file['ref'], hash: file['hash'] }
+  return { ref: pair['ref'], hash: pair['hash'] }
 }
 
 export const buildServer = (): FastifyInstance => {
   const app = Fastify()
 
   app.setErrorHandler((error, _request, reply) => {
-    if (error instanceof MessagingError) {
+    if (error instanceof DomainError) {
       return reply.code(error.status).send({ error: error.message })
     }
     return reply.code(500).send({ error: '내부 오류' })
@@ -38,14 +49,10 @@ export const buildServer = (): FastifyInstance => {
     return reply.code(db ? 200 : 503).send({ status: db ? 'ok' : 'degraded', db })
   })
 
-  // M1은 C1(파티 채널)만 개설한다 — C2~C4는 M3(S-9)
-  app.post('/channels', async (request, reply) => {
-    const body = (request.body ?? {}) as Record<string, unknown>
-    const partyId = body['partyId']
-    if (partyId !== undefined && !isNonEmptyString(partyId)) {
-      throw new MessagingError('partyId가 올바르지 않다', 400)
-    }
-    const id = await openChannel('C1', partyId)
+  // M1은 C1(파티 채널)만 다룬다 — C2~C4는 M3(S-9)
+  // 파티에 딸린 C1은 POST /parties가 함께 개설한다
+  app.post('/channels', async (_request, reply) => {
+    const id = await openChannel('C1')
     return reply.code(201).send({ id, kind: 'C1' })
   })
 
@@ -56,9 +63,9 @@ export const buildServer = (): FastifyInstance => {
     const memberRef = body['memberRef']
 
     if (memberKind !== 'person' && memberKind !== 'agent') {
-      throw new MessagingError('memberKind는 person 또는 agent다', 400)
+      throw new DomainError('memberKind는 person 또는 agent다', 400)
     }
-    if (!isNonEmptyString(memberRef)) throw new MessagingError('memberRef가 없다', 400)
+    if (!isNonEmptyString(memberRef)) throw new DomainError('memberRef가 없다', 400)
 
     await joinChannel(channelId, memberKind as MemberKind, memberRef)
     return reply.code(204).send()
@@ -74,14 +81,14 @@ export const buildServer = (): FastifyInstance => {
     const { channelId } = request.params as { channelId: string }
     const body = (request.body ?? {}) as Record<string, unknown>
 
-    if (!isNonEmptyString(body['authorRef'])) throw new MessagingError('authorRef가 없다', 400)
-    if (typeof body['body'] !== 'string') throw new MessagingError('body가 없다', 400)
+    if (!isNonEmptyString(body['authorRef'])) throw new DomainError('authorRef가 없다', 400)
+    if (typeof body['body'] !== 'string') throw new DomainError('body가 없다', 400)
 
     const posted = await postMessage(
       channelId,
       body['authorRef'],
       body['body'],
-      readFileRef(body['file']),
+      readRefPair(body['file'], 'file'),
     )
     return reply.code(201).send(posted)
   })
@@ -90,6 +97,56 @@ export const buildServer = (): FastifyInstance => {
     const { channelId } = request.params as { channelId: string }
     const { after } = request.query as { after?: string }
     return reply.send(await listMessages(channelId, after ? Number(after) : 0))
+  })
+
+  app.post('/parties', async (request, reply) => {
+    const body = (request.body ?? {}) as Record<string, unknown>
+    const roles = body['roles']
+    if (!Array.isArray(roles) || !roles.every(isNonEmptyString)) {
+      throw new DomainError('roles는 역할 키 문자열 배열이다', 400)
+    }
+    const created = await createParty(roles)
+    return reply.code(201).send({ ...created, state: 'Draft' })
+  })
+
+  app.get('/parties/:partyId', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    return reply.send(await getParty(partyId))
+  })
+
+  app.put('/parties/:partyId/roles/:roleKey', async (request, reply) => {
+    const { partyId, roleKey } = request.params as { partyId: string; roleKey: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['filledBy'])) throw new DomainError('filledBy가 없다', 400)
+
+    await fillRole(partyId, roleKey, body['filledBy'])
+    return reply.code(204).send()
+  })
+
+  // 채널 내 참여자별 명시적 확인 (D-9). 외부 전자서명 연동은 비추진이다
+  app.post('/parties/:partyId/confirmations', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['participantRef'])) {
+      throw new DomainError('participantRef가 없다', 400)
+    }
+
+    await confirm(partyId, body['participantRef'])
+    return reply.code(204).send()
+  })
+
+  app.post('/parties/:partyId/transitions', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['to'])) throw new DomainError('to가 없다', 400)
+
+    const evidence = readRefPair(body['evidence'], 'evidence') as Evidence | undefined
+    return reply.send(await transition(partyId, body['to'] as PartyState, evidence))
+  })
+
+  app.get('/parties/:partyId/transitions', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    return reply.send(await listTransitions(partyId))
   })
 
   return app
