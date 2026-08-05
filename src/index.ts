@@ -1,6 +1,9 @@
 import { config } from './config.js'
 import { pool } from './db.js'
+import { migrate } from './migrate.js'
 import { buildServer } from './server.js'
+
+await migrate()
 
 const app = buildServer()
 
