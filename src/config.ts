@@ -54,4 +54,12 @@ export const config = {
   get agentServiceToken(): string | undefined {
     return process.env['AGENT_SERVICE_TOKEN']
   },
+
+  // 독립 발급자(초기 Dex). society는 IdP가 아니고 이 발급자의 서명만 확인한다 (D-2)
+  get oidcIssuer(): string {
+    return required('OIDC_ISSUER')
+  },
+  get oidcAudience(): string {
+    return required('OIDC_AUDIENCE')
+  },
 }

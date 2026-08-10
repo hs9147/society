@@ -3,14 +3,23 @@ import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
 import { buildServer } from '../src/server.js'
+import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
 
 const app = buildServer()
+let alice: Actor
+let bob: Actor
+let mallory: Actor
 
 before(async () => {
+  await startIssuer()
   await migrate()
+  alice = await makeActor(app, 'alice')
+  bob = await makeActor(app, 'bob')
+  mallory = await makeActor(app, 'mallory')
 })
 
 after(async () => {
+  await stopIssuer()
   await app.close()
   await pool.end()
 })
@@ -21,11 +30,12 @@ const createParty = async (roles: string[]): Promise<{ partyId: string; channelI
   return response.json() as { partyId: string; channelId: string }
 }
 
-const fillRole = async (partyId: string, roleKey: string, filledBy: string): Promise<void> => {
+const fillRole = async (partyId: string, roleKey: string, actor: Actor): Promise<void> => {
   const response = await app.inject({
     method: 'PUT',
     url: `/parties/${partyId}/roles/${roleKey}`,
-    payload: { filledBy },
+    headers: alice.auth,
+    payload: { filledBy: actor.participantId },
   })
   assert.equal(response.statusCode, 204)
 }
@@ -38,16 +48,17 @@ const move = async (
   const response = await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/transitions`,
+    headers: alice.auth,
     payload: evidence ? { to, evidence } : { to },
   })
   return { statusCode: response.statusCode, body: response.json() }
 }
 
-const confirm = async (partyId: string, participantRef: string): Promise<number> => {
+const confirm = async (partyId: string, actor: Actor): Promise<number> => {
   const response = await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/confirmations`,
-    payload: { participantRef },
+    headers: actor.auth,
   })
   return response.statusCode
 }
@@ -56,8 +67,8 @@ const confirm = async (partyId: string, participantRef: string): Promise<number>
 const upToContracting = async (): Promise<{ partyId: string; channelId: string }> => {
   const party = await createParty(['도안', '채색'])
   assert.equal((await move(party.partyId, 'Recruiting')).statusCode, 200)
-  await fillRole(party.partyId, '도안', 'alice')
-  await fillRole(party.partyId, '채색', 'bob')
+  await fillRole(party.partyId, '도안', alice)
+  await fillRole(party.partyId, '채색', bob)
   assert.equal((await move(party.partyId, 'Contracting')).statusCode, 200)
   return party
 }
@@ -65,8 +76,8 @@ const upToContracting = async (): Promise<{ partyId: string; channelId: string }
 test('파티 1개가 Draft → Completed 전 과정을 통과한다 — 검수 반려 1회 포함', async () => {
   const { partyId } = await upToContracting()
 
-  assert.equal(await confirm(partyId, 'alice'), 204)
-  assert.equal(await confirm(partyId, 'bob'), 204)
+  assert.equal(await confirm(partyId, alice), 204)
+  assert.equal(await confirm(partyId, bob), 204)
 
   assert.equal((await move(partyId, 'Executing')).statusCode, 200)
   assert.equal((await move(partyId, 'Delivered')).statusCode, 200)
@@ -88,7 +99,7 @@ test('파티 1개가 Draft → Completed 전 과정을 통과한다 — 검수 �
 
   const transitions = (
     await app.inject({ method: 'GET', url: `/parties/${partyId}/transitions` })
-  ).json() as { from: string; to: string; evidence: unknown }[]
+  ).json() as { from: string; to: string; evidence: unknown; actorRef: string }[]
 
   assert.deepEqual(
     transitions.map((event) => `${event.from}->${event.to}`),
@@ -105,6 +116,9 @@ test('파티 1개가 Draft → Completed 전 과정을 통과한다 — 검수 �
     ],
   )
   assert.deepEqual(transitions.at(-1)?.evidence, evidence)
+
+  // 증적의 주체가 검증된 신원으로 남는다 (S-5a)
+  for (const event of transitions) assert.equal(event.actorRef, alice.participantId)
 })
 
 test('전이 증적이 무결하다 — 전이 1건마다 시스템 메시지 1건이 상호 참조된다', async () => {
@@ -140,7 +154,7 @@ test('허용되지 않은 전이는 거부된다', async () => {
 test('역할이 충원되지 않으면 Contracting으로 가지 못한다', async () => {
   const { partyId } = await createParty(['도안', '채색'])
   assert.equal((await move(partyId, 'Recruiting')).statusCode, 200)
-  await fillRole(partyId, '도안', 'alice')
+  await fillRole(partyId, '도안', alice)
 
   assert.equal((await move(partyId, 'Contracting')).statusCode, 409)
 })
@@ -149,21 +163,21 @@ test('전 참여자의 확인이 없으면 Executing으로 가지 못한다 (D-9
   const { partyId } = await upToContracting()
 
   assert.equal((await move(partyId, 'Executing')).statusCode, 409)
-  assert.equal(await confirm(partyId, 'alice'), 204)
+  assert.equal(await confirm(partyId, alice), 204)
   assert.equal((await move(partyId, 'Executing')).statusCode, 409)
-  assert.equal(await confirm(partyId, 'bob'), 204)
+  assert.equal(await confirm(partyId, bob), 204)
   assert.equal((await move(partyId, 'Executing')).statusCode, 200)
 })
 
 test('역할 보유자가 아니면 체결 확인을 할 수 없다', async () => {
   const { partyId } = await upToContracting()
-  assert.equal(await confirm(partyId, 'mallory'), 403)
+  assert.equal(await confirm(partyId, mallory), 403)
 })
 
 test('증적 없이는 Completed로 가지 못한다', async () => {
   const { partyId } = await upToContracting()
-  await confirm(partyId, 'alice')
-  await confirm(partyId, 'bob')
+  await confirm(partyId, alice)
+  await confirm(partyId, bob)
   await move(partyId, 'Executing')
   await move(partyId, 'Delivered')
   await move(partyId, 'Evaluating')

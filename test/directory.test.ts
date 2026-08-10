@@ -20,7 +20,7 @@ const app = buildServer()
 before(async () => {
   await migrate()
   // ANS 이름이 유일하므로 반복 실행하려면 비우고 시작해야 한다
-  await pool.query('truncate participant')
+  await pool.query('truncate participant cascade')
 })
 
 after(async () => {

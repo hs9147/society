@@ -3,14 +3,21 @@ import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
 import { buildServer } from '../src/server.js'
+import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
 
 const app = buildServer()
+let alice: Actor
+let bob: Actor
 
 before(async () => {
+  await startIssuer()
   await migrate()
+  alice = await makeActor(app, 'alice')
+  bob = await makeActor(app, 'bob')
 })
 
 after(async () => {
+  await stopIssuer()
   await app.close()
   await pool.end()
 })
@@ -21,24 +28,25 @@ const openChannel = async (): Promise<string> => {
   return response.json().id as string
 }
 
-const join = async (channelId: string, memberRef: string): Promise<void> => {
+const join = async (channelId: string, actor: Actor): Promise<void> => {
   const response = await app.inject({
     method: 'POST',
     url: `/channels/${channelId}/members`,
-    payload: { memberKind: 'person', memberRef },
+    headers: actor.auth,
   })
   assert.equal(response.statusCode, 204)
 }
 
 test('채널 1개에서 메시지를 송수신한다', async () => {
   const channelId = await openChannel()
-  await join(channelId, 'alice')
-  await join(channelId, 'bob')
+  await join(channelId, alice)
+  await join(channelId, bob)
 
   const posted = await app.inject({
     method: 'POST',
     url: `/channels/${channelId}/messages`,
-    payload: { authorRef: 'alice', body: '벽화 파티 시작합니다' },
+    headers: alice.auth,
+    payload: { body: '벽화 파티 시작합니다' },
   })
   assert.equal(posted.statusCode, 201)
 
@@ -48,17 +56,18 @@ test('채널 1개에서 메시지를 송수신한다', async () => {
   const messages = read.json() as { authorKind: string; authorRef: string | null; body: string }[]
   const fromUsers = messages.filter((message) => message.authorKind === 'user')
   assert.equal(fromUsers.length, 1)
-  assert.equal(fromUsers[0]?.authorRef, 'alice')
+  assert.equal(fromUsers[0]?.authorRef, alice.participantId)
   assert.equal(fromUsers[0]?.body, '벽화 파티 시작합니다')
 })
 
 test('참여·탈퇴가 시스템 메시지로 구분 표기된다', async () => {
   const channelId = await openChannel()
-  await join(channelId, 'alice')
+  await join(channelId, alice)
 
   const left = await app.inject({
     method: 'DELETE',
-    url: `/channels/${channelId}/members/alice`,
+    url: `/channels/${channelId}/members`,
+    headers: alice.auth,
   })
   assert.equal(left.statusCode, 204)
 
@@ -86,13 +95,14 @@ test('파일은 참조·해시만 저장한다 — 원본 바이트를 담는 �
 
 test('파일 첨부는 ref·hash만 받고 그대로 되돌려준다', async () => {
   const channelId = await openChannel()
-  await join(channelId, 'alice')
+  await join(channelId, alice)
 
   const file = { ref: 'a_guild://works/42', hash: 'sha256:9f2b...' }
   const posted = await app.inject({
     method: 'POST',
     url: `/channels/${channelId}/messages`,
-    payload: { authorRef: 'alice', body: '도안 초안', file },
+    headers: alice.auth,
+    payload: { body: '도안 초안', file },
   })
   assert.equal(posted.statusCode, 201)
 
@@ -106,12 +116,13 @@ test('파일 첨부는 ref·hash만 받고 그대로 되돌려준다', async () 
 
 test('ref 없이 hash만 주면 거부한다', async () => {
   const channelId = await openChannel()
-  await join(channelId, 'alice')
+  await join(channelId, alice)
 
   const response = await app.inject({
     method: 'POST',
     url: `/channels/${channelId}/messages`,
-    payload: { authorRef: 'alice', body: '도안', file: { hash: 'sha256:9f2b...' } },
+    headers: alice.auth,
+    payload: { body: '도안', file: { hash: 'sha256:9f2b...' } },
   })
   assert.equal(response.statusCode, 400)
 })
@@ -122,18 +133,20 @@ test('채널 구성원이 아니면 게시할 수 없다', async () => {
   const response = await app.inject({
     method: 'POST',
     url: `/channels/${channelId}/messages`,
-    payload: { authorRef: 'mallory', body: '안녕' },
+    headers: alice.auth,
+    payload: { body: '안녕' },
   })
   assert.equal(response.statusCode, 403)
 })
 
 test('message는 append-only다 — 수정·삭제가 거부된다', async () => {
   const channelId = await openChannel()
-  await join(channelId, 'alice')
+  await join(channelId, alice)
   await app.inject({
     method: 'POST',
     url: `/channels/${channelId}/messages`,
-    payload: { authorRef: 'alice', body: '원문' },
+    headers: alice.auth,
+    payload: { body: '원문' },
   })
 
   await assert.rejects(

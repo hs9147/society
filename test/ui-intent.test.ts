@@ -4,14 +4,19 @@ import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
 import { buildServer } from '../src/server.js'
 import type { UiIntentProposal } from '../src/ui-intent.js'
+import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
 
 const app = buildServer()
+let alice: Actor
 
 before(async () => {
+  await startIssuer()
   await migrate()
+  alice = await makeActor(app, 'alice')
 })
 
 after(async () => {
+  await stopIssuer()
   await app.close()
   await pool.end()
 })
@@ -35,6 +40,7 @@ const move = async (partyId: string, to: string): Promise<void> => {
   const response = await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/transitions`,
+    headers: alice.auth,
     payload: { to },
   })
   assert.equal(response.statusCode, 200)
@@ -71,6 +77,7 @@ test('전이 명령만으로 S-3의 전 과정을 구동할 수 있다', async (
     const response = await app.inject({
       method: proposal.action.method,
       url: proposal.action.href,
+      headers: alice.auth,
       payload,
     })
     assert.equal(response.statusCode, 200)
@@ -80,13 +87,14 @@ test('전이 명령만으로 S-3의 전 과정을 구동할 수 있다', async (
   await app.inject({
     method: 'PUT',
     url: `/parties/${partyId}/roles/도안`,
-    payload: { filledBy: 'alice' },
+    headers: alice.auth,
+    payload: { filledBy: alice.participantId },
   })
   await follow('Contracting')
   await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/confirmations`,
-    payload: { participantRef: 'alice' },
+    headers: alice.auth,
   })
   await follow('Executing')
   await follow('Delivered')
@@ -108,7 +116,8 @@ test('고위험 전이는 검증된 표현만 허용한다', async () => {
   await app.inject({
     method: 'PUT',
     url: `/parties/${partyId}/roles/도안`,
-    payload: { filledBy: 'alice' },
+    headers: alice.auth,
+    payload: { filledBy: alice.participantId },
   })
   await move(partyId, 'Contracting')
 
@@ -119,7 +128,7 @@ test('고위험 전이는 검증된 표현만 허용한다', async () => {
   await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/confirmations`,
-    payload: { participantRef: 'alice' },
+    headers: alice.auth,
   })
   for (const to of ['Executing', 'Delivered', 'Evaluating', 'Settling']) await move(partyId, to)
 

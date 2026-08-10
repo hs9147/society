@@ -1,0 +1,88 @@
+/**
+ * 테스트용 발급자. Dex가 이 환경에 없으므로 로컬 키쌍으로 대신한다 —
+ * society는 발급자의 서명만 확인하므로(D-2, IdP가 아니다) 서명이 맞으면
+ * 검증 경로가 같다.
+ */
+import { createSign, generateKeyPairSync } from 'node:crypto'
+import { type Server, createServer } from 'node:http'
+import type { FastifyInstance } from 'fastify'
+import { forgetKeys } from '../src/auth.js'
+
+const KID = 'test-key'
+
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const jwk = { ...publicKey.export({ format: 'jwk' }), kid: KID, alg: 'RS256', use: 'sig' }
+
+let issuerServer: Server | undefined
+let issuerUrl = ''
+
+/** `${issuer}/keys`로 JWKS를 내주는 최소 발급자를 세운다 */
+export const startIssuer = async (audience = 'society'): Promise<string> => {
+  issuerServer = createServer((request, response) => {
+    if (request.url === '/keys') {
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ keys: [jwk] }))
+      return
+    }
+    response.statusCode = 404
+    response.end()
+  })
+
+  await new Promise<void>((resolve) => issuerServer?.listen(0, '127.0.0.1', resolve))
+  const address = issuerServer.address()
+  issuerUrl = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+
+  process.env['OIDC_ISSUER'] = issuerUrl
+  process.env['OIDC_AUDIENCE'] = audience
+  forgetKeys()
+  return issuerUrl
+}
+
+export const stopIssuer = async (): Promise<void> => {
+  const server = issuerServer
+  issuerServer = undefined
+  if (server) await new Promise<void>((resolve) => server.close(() => resolve()))
+}
+
+const base64url = (value: object | Buffer): string =>
+  (Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value))).toString('base64url')
+
+export type TokenOptions = { issuer?: string; audience?: string; expiresInSeconds?: number }
+
+export const mintToken = (subject: string, options: TokenOptions = {}): string => {
+  const header = base64url({ alg: 'RS256', typ: 'JWT', kid: KID })
+  const payload = base64url({
+    iss: options.issuer ?? issuerUrl,
+    sub: subject,
+    aud: options.audience ?? 'society',
+    exp: Math.floor(Date.now() / 1000) + (options.expiresInSeconds ?? 3600),
+  })
+  const signature = createSign('RSA-SHA256').update(`${header}.${payload}`).sign(privateKey)
+  return `${header}.${payload}.${base64url(signature)}`
+}
+
+export type Actor = { participantId: string; token: string; auth: { authorization: string } }
+
+/**
+ * 참여자를 Directory에 등록하고 발급자 신원을 이어 붙인 뒤 토큰을 준다.
+ * S-5a 이후로는 이 과정을 거치지 않은 사람은 아무 것도 하지 못한다.
+ */
+export const makeActor = async (app: FastifyInstance, name: string): Promise<Actor> => {
+  const created = (
+    await app.inject({
+      method: 'POST',
+      url: '/participants',
+      payload: { kind: 'person', displayName: name },
+    })
+  ).json() as { id: string }
+
+  const subject = `${name}-${created.id}`
+  await app.inject({
+    method: 'POST',
+    url: '/identities',
+    payload: { issuer: issuerUrl, subject, participantId: created.id },
+  })
+
+  const token = mintToken(subject)
+  return { participantId: created.id, token, auth: { authorization: `Bearer ${token}` } }
+}

@@ -6,6 +6,7 @@ import type { ConsultRequest } from '../src/gateway.js'
 import { migrate } from '../src/migrate.js'
 import { pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
+import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
 
 /**
  * 상대 에이전트 대역. mentor·ethos·afo 저장소가 이 세션에 없으므로
@@ -14,6 +15,9 @@ import { buildServer } from '../src/server.js'
  */
 type Received = { authorization: string | undefined; taskId: string; request: ConsultRequest }
 
+const app = buildServer()
+let alice: Actor
+let bob: Actor
 const received: Received[] = []
 let mode: 'input-required' | 'completed' | 'credits' | 'safety' = 'completed'
 let agent: Server
@@ -84,47 +88,57 @@ before(async () => {
   process.env['AGENT_ENDPOINTS'] = JSON.stringify(endpoints)
   process.env['AGENT_SERVICE_TOKEN'] = 'service-secret'
 
+  await startIssuer()
   await migrate()
+  // 다른 파일이 같은 ANS 이름을 먼저 등록한다 — 깨끗한 상태에서 시작한다
   await pool.query('truncate participant cascade')
+  alice = await makeActor(app, 'alice')
+  bob = await makeActor(app, 'bob')
 })
 
-const app = buildServer()
-
 after(async () => {
+  await stopIssuer()
   await new Promise<void>((resolve) => agent.close(() => resolve()))
   await app.close()
   await pool.end()
 })
 
+const agentIds: Record<string, string> = {}
+
 const registerAgents = async (): Promise<void> => {
   for (const ansName of Object.keys(endpoints)) {
-    await app.inject({
-      method: 'POST',
-      url: '/participants',
-      payload: { kind: 'agent', displayName: ansName, ansName, trustTier: 'domain' },
-    })
+    const created = (
+      await app.inject({
+        method: 'POST',
+        url: '/participants',
+        payload: { kind: 'agent', displayName: ansName, ansName, trustTier: 'domain' },
+      })
+    ).json() as { id: string }
+    agentIds[ansName] = created.id
   }
 }
 
-const openChannelWith = async (memberRef: string): Promise<string> => {
+const openChannelWith = async (actor: Actor): Promise<string> => {
   const channelId = (
     await app.inject({ method: 'POST', url: '/channels', payload: {} })
   ).json().id as string
   await app.inject({
     method: 'POST',
     url: `/channels/${channelId}/members`,
-    payload: { memberKind: 'person', memberRef },
+    headers: actor.auth,
   })
   return channelId
 }
 
 const consult = async (
   channelId: string,
+  actor: Actor | null,
   payload: Record<string, unknown>,
 ): Promise<{ statusCode: number; body: Record<string, unknown> }> => {
   const response = await app.inject({
     method: 'POST',
     url: `/channels/${channelId}/consults`,
+    ...(actor ? { headers: actor.auth } : {}),
     payload,
   })
   return { statusCode: response.statusCode, body: response.json() as Record<string, unknown> }
@@ -135,12 +149,10 @@ test('ethos 자문이 input-required로 되돌아오고 이어받아 completed�
   received.length = 0
   mode = 'input-required'
 
-  const channelId = await openChannelWith('alice')
-  const started = await consult(channelId, {
-    initiatorRef: 'alice',
+  const channelId = await openChannelWith(alice)
+  const started = await consult(channelId, alice, {
     ansName: 'ethos.chofam.ans',
     utterance: '예산을 어떻게 잡을까요',
-    userToken: 'dex-token-alice',
   })
   assert.equal(started.statusCode, 201)
   assert.equal(started.body['state'], 'input-required')
@@ -148,7 +160,8 @@ test('ethos 자문이 input-required로 되돌아오고 이어받아 completed�
   const answered = await app.inject({
     method: 'POST',
     url: `/consults/${started.body['consultId']}/answers`,
-    payload: { participantRef: 'alice', answer: '상한 300만원입니다', userToken: 'dex-token-alice' },
+    headers: alice.auth,
+    payload: { answer: '상한 300만원입니다' },
   })
   assert.equal(answered.statusCode, 200)
   assert.equal((answered.json() as { state: string }).state, 'completed')
@@ -163,7 +176,7 @@ test('ethos 자문이 input-required로 되돌아오고 이어받아 completed�
   ).json() as { authorKind: string; authorRef: string | null; body: string }[]
   const fromAgent = messages.filter((message) => message.authorKind === 'agent')
   assert.equal(fromAgent.length, 2)
-  assert.equal(fromAgent[0]?.authorRef, 'ethos.chofam.ans')
+  assert.equal(fromAgent[0]?.authorRef, agentIds['ethos.chofam.ans'])
   assert.equal(fromAgent[1]?.body, '정리하면 셋입니다')
 })
 
@@ -171,9 +184,8 @@ test('mentor 요청에 참여자 식별자가 어떤 형태로도 없다', async
   received.length = 0
   mode = 'completed'
 
-  const channelId = await openChannelWith('alice')
-  const started = await consult(channelId, {
-    initiatorRef: 'alice',
+  const channelId = await openChannelWith(alice)
+  const started = await consult(channelId, alice, {
     ansName: 'mentor.chofam.ans',
     utterance: '벽화 기법을 배우려면',
   })
@@ -188,8 +200,8 @@ test('mentor 요청에 참여자 식별자가 어떤 형태로도 없다', async
   assert.deepEqual(Object.keys(sent.request).sort(), ['channelKind', 'utterance'])
 
   const wire = JSON.stringify(sent.request)
-  assert.ok(!wire.includes('alice'))
-  assert.ok(!wire.includes(pid('participant', 'alice')))
+  assert.ok(!wire.includes(alice.participantId))
+  assert.ok(!wire.includes(pid('participant', alice.participantId)))
   assert.ok(!wire.includes(channelId))
 
   // 감사 증적에서도 같다 — 로그가 이 사실의 근거다
@@ -199,32 +211,28 @@ test('mentor 요청에 참여자 식별자가 어떤 형태로도 없다', async
   const logged = exchanges.find((exchange) => exchange.direction === 'request')
   assert.ok(logged)
   assert.equal(logged.payload['participantPid'], undefined)
-  assert.ok(!JSON.stringify(logged.payload).includes('alice'))
+  assert.ok(!JSON.stringify(logged.payload).includes(alice.participantId))
 })
 
 test('mentor는 서비스 신원, ethos·afo는 사용자 대리로 부른다', async () => {
   received.length = 0
   mode = 'completed'
-  const channelId = await openChannelWith('alice')
+  const channelId = await openChannelWith(alice)
 
-  await consult(channelId, {
-    initiatorRef: 'alice',
+  await consult(channelId, alice, {
     ansName: 'mentor.chofam.ans',
     utterance: '질문',
   })
   assert.equal(received[0]?.authorization, 'Bearer service-secret')
 
-  await consult(channelId, {
-    initiatorRef: 'alice',
+  await consult(channelId, alice, {
     ansName: 'afo.chofam.ans',
     utterance: '질문',
-    userToken: 'dex-token-alice',
   })
-  assert.equal(received[1]?.authorization, 'Bearer dex-token-alice')
+  assert.equal(received[1]?.authorization, `Bearer ${alice.token}`)
 
-  // 대리 경로는 사용자 토큰 없이 부르지 않는다
-  const missing = await consult(channelId, {
-    initiatorRef: 'alice',
+  // 인증 없이는 자문을 열 수 없다 — 대리할 신원이 없다
+  const missing = await consult(channelId, null, {
     ansName: 'ethos.chofam.ans',
     utterance: '질문',
   })
@@ -234,45 +242,43 @@ test('mentor는 서비스 신원, ethos·afo는 사용자 대리로 부른다', 
 test('afo 요청도 가명으로만 나간다', async () => {
   received.length = 0
   mode = 'completed'
-  const channelId = await openChannelWith('alice')
+  const channelId = await openChannelWith(alice)
 
-  await consult(channelId, {
-    initiatorRef: 'alice',
+  await consult(channelId, alice, {
     ansName: 'afo.chofam.ans',
     utterance: '정산 배분을 봐 주세요',
-    userToken: 'dex-token-alice',
   })
 
   const sent = received[0]
-  assert.equal(sent?.request.participantPid, pid('participant', 'alice'))
-  assert.ok(!JSON.stringify(sent?.request).includes('alice'))
+  assert.equal(sent?.request.participantPid, pid('participant', alice.participantId))
+  assert.ok(!JSON.stringify(sent?.request).includes(alice.participantId))
 })
 
 test('호명된 발화 하나만 전달된다 — 방의 다른 발화는 나가지 않는다 (D-16 ①)', async () => {
   received.length = 0
   mode = 'completed'
 
-  const channelId = await openChannelWith('alice')
+  const channelId = await openChannelWith(alice)
   await app.inject({
     method: 'POST',
     url: `/channels/${channelId}/members`,
-    payload: { memberKind: 'person', memberRef: 'bob' },
+    headers: bob.auth,
   })
   await app.inject({
     method: 'POST',
     url: `/channels/${channelId}/messages`,
-    payload: { authorRef: 'bob', body: '어제 강남에서 김 대리를 만났는데' },
+    headers: bob.auth,
+    payload: { body: '어제 강남에서 김 대리를 만났는데' },
   })
 
-  await consult(channelId, {
-    initiatorRef: 'alice',
+  await consult(channelId, alice, {
     ansName: 'mentor.chofam.ans',
     utterance: '벽화 기법을 배우려면',
   })
 
   const wire = JSON.stringify(received[0]?.request)
   assert.ok(!wire.includes('김 대리'), '방의 다른 발화가 나갔다')
-  assert.ok(!wire.includes('bob'))
+  assert.ok(!wire.includes(bob.participantId))
   assert.equal(received[0]?.request.utterance, '벽화 기법을 배우려면')
 })
 
@@ -280,18 +286,17 @@ test('자문을 발의한 사람만 이어받을 수 있다', async () => {
   received.length = 0
   mode = 'input-required'
 
-  const channelId = await openChannelWith('alice')
-  const started = await consult(channelId, {
-    initiatorRef: 'alice',
+  const channelId = await openChannelWith(alice)
+  const started = await consult(channelId, alice, {
     ansName: 'ethos.chofam.ans',
     utterance: '질문',
-    userToken: 'dex-token-alice',
   })
 
   const byOther = await app.inject({
     method: 'POST',
     url: `/consults/${started.body['consultId']}/answers`,
-    payload: { participantRef: 'bob', answer: '가로채기', userToken: 'dex-token-bob' },
+    headers: bob.auth,
+    payload: { answer: '가로채기' },
   })
   assert.equal(byOther.statusCode, 403)
 })
@@ -300,12 +305,10 @@ test('크레딧 부족은 채널에 남지 않고 발의자에게만 간다 (eth
   received.length = 0
   mode = 'credits'
 
-  const channelId = await openChannelWith('alice')
-  const started = await consult(channelId, {
-    initiatorRef: 'alice',
+  const channelId = await openChannelWith(alice)
+  const started = await consult(channelId, alice, {
     ansName: 'ethos.chofam.ans',
     utterance: '질문',
-    userToken: 'dex-token-alice',
   })
 
   assert.equal(started.body['state'], 'failed')
@@ -324,12 +327,10 @@ test('안전 게이트 종료는 failed로 삼켜지지 않고 원문이 채널�
   received.length = 0
   mode = 'safety'
 
-  const channelId = await openChannelWith('alice')
-  const started = await consult(channelId, {
-    initiatorRef: 'alice',
+  const channelId = await openChannelWith(alice)
+  const started = await consult(channelId, alice, {
     ansName: 'ethos.chofam.ans',
     utterance: '질문',
-    userToken: 'dex-token-alice',
   })
 
   assert.equal(started.body['state'], 'safety-limited')
@@ -344,16 +345,14 @@ test('안전 게이트 종료는 failed로 삼켜지지 않고 원문이 채널�
 
 test('자문이 종단에 닿으면 society.agent.consult가 발행된다', async () => {
   mode = 'completed'
-  const channelId = await openChannelWith('alice')
+  const channelId = await openChannelWith(alice)
   const before = await pool.query<{ count: string }>(
     "select count(*) as count from outbox where type = 'society.agent.consult'",
   )
 
-  await consult(channelId, {
-    initiatorRef: 'alice',
+  await consult(channelId, alice, {
     ansName: 'ethos.chofam.ans',
     utterance: '질문',
-    userToken: 'dex-token-alice',
   })
 
   const { rows } = await pool.query<{ data: Record<string, unknown>; count: string }>(
@@ -374,21 +373,17 @@ test('자문이 종단에 닿으면 society.agent.consult가 발행된다', asyn
 
 test('채널 구성원이 아니면 자문을 열 수 없고, Directory에 없는 에이전트는 부르지 못한다', async () => {
   mode = 'completed'
-  const channelId = await openChannelWith('alice')
+  const channelId = await openChannelWith(alice)
 
-  const notMember = await consult(channelId, {
-    initiatorRef: 'mallory',
+  const notMember = await consult(channelId, bob, {
     ansName: 'ethos.chofam.ans',
     utterance: '질문',
-    userToken: 'token',
   })
   assert.equal(notMember.statusCode, 403)
 
-  const unknown = await consult(channelId, {
-    initiatorRef: 'alice',
+  const unknown = await consult(channelId, alice, {
     ansName: 'unknown.chofam.ans',
     utterance: '질문',
-    userToken: 'token',
   })
   assert.equal(unknown.statusCode, 400, '호출 정책이 없는 이름은 거부해야 한다')
 })

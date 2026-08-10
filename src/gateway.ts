@@ -85,12 +85,15 @@ const requireMember = async (
   if (rowCount === 0) throw new DomainError('채널 구성원이 아니다', 403)
 }
 
-const requireAgent = async (client: PoolClient, ansName: string): Promise<void> => {
-  const { rowCount } = await client.query(
-    "select 1 from participant where kind = 'agent' and ans_name = $1",
+/** 에이전트도 Directory 참여자다 — 메시지 작성자로 남는 것은 그 참여자 id다 */
+const requireAgent = async (client: PoolClient, ansName: string): Promise<string> => {
+  const { rows } = await client.query<{ id: string }>(
+    "select id from participant where kind = 'agent' and ans_name = $1",
     [ansName],
   )
-  if (rowCount === 0) throw new DomainError('Directory에 없는 에이전트다', 404)
+  const id = rows[0]?.id
+  if (!id) throw new DomainError('Directory에 없는 에이전트다', 404)
+  return id
 }
 
 const routeFor = (ansName: string): Route => {
@@ -230,14 +233,14 @@ const logExchange = async (
 const postAgentMessage = async (
   client: PoolClient,
   channelId: string,
-  ansName: string,
+  agentParticipantId: string,
   body: string,
 ): Promise<string> => {
   const id = randomUUID()
   await client.query(
     `insert into message (id, channel_id, author_kind, author_ref, body)
      values ($1, $2, 'agent', $3, $4)`,
-    [id, channelId, ansName, body],
+    [id, channelId, agentParticipantId, body],
   )
   return id
 }
@@ -246,7 +249,7 @@ const finish = async (
   client: PoolClient,
   consultId: string,
   channelId: string,
-  ansName: string,
+  agentParticipantId: string,
   facts: ChannelFacts,
   task: TaskResponse,
 ): Promise<string | null> => {
@@ -256,7 +259,7 @@ const finish = async (
   )
 
   const messageId = task.text
-    ? await postAgentMessage(client, channelId, ansName, task.text)
+    ? await postAgentMessage(client, channelId, agentParticipantId, task.text)
     : null
 
   // 종단 상태에 도달하면 지표 이벤트를 낸다. adopted는 자문 이후 전이가
@@ -292,7 +295,7 @@ export const startConsult = async (
   const prepared = await transaction(async (client) => {
     const facts = await channelFacts(client, channelId)
     await requireMember(client, channelId, initiatorRef)
-    await requireAgent(client, ansName)
+    const agentParticipantId = await requireAgent(client, ansName)
 
     const consultId = randomUUID()
     const taskId = randomUUID()
@@ -304,7 +307,7 @@ export const startConsult = async (
       [consultId, channelId, initiatorRef, ansName, taskId],
     )
     await logExchange(client, consultId, 'request', request)
-    return { consultId, taskId, facts, request }
+    return { consultId, taskId, facts, request, agentParticipantId }
   })
 
   const task = await call(endpoint, credential, prepared.taskId, prepared.request)
@@ -315,7 +318,7 @@ export const startConsult = async (
       client,
       prepared.consultId,
       channelId,
-      ansName,
+      prepared.agentParticipantId,
       prepared.facts,
       task,
     )
@@ -363,10 +366,11 @@ export const continueConsult = async (
 
     const facts = await channelFacts(client, consult.channel_id)
     const route = routeFor(consult.agent_ans_name)
+    const agentParticipantId = await requireAgent(client, consult.agent_ans_name)
     const request = buildRequest(route, facts, participantRef, answer)
     await logExchange(client, consultId, 'request', request)
 
-    return { consult, facts, route, request }
+    return { consult, facts, route, request, agentParticipantId }
   })
 
   const task = await call(
@@ -382,7 +386,7 @@ export const continueConsult = async (
       client,
       consultId,
       loaded.consult.channel_id,
-      loaded.consult.agent_ans_name,
+      loaded.agentParticipantId,
       loaded.facts,
       task,
     )
