@@ -4,6 +4,17 @@ import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
 import { buildServer } from '../src/server.js'
 
+/**
+ * 고정 목록을 테스트가 직접 세운다 — 주변 환경의 `AGENT_ENDPOINTS`에
+ * 기대면 환경에 따라 결과가 갈린다. `config`가 값을 읽을 때 확인하므로
+ * 여기서 넣어도 반영된다.
+ */
+process.env['AGENT_ENDPOINTS'] = JSON.stringify({
+  'afo.chofam.ans': 'http://afo:3000/a2a',
+  'mentor.chofam.ans': 'http://mentor:3000/a2a',
+  'ethos.chofam.ans': 'http://ethos:3000/a2a',
+})
+
 const app = buildServer()
 
 before(async () => {

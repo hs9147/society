@@ -45,7 +45,9 @@ export const openChannel = async (
 ): Promise<string> => {
   const id = randomUUID()
   const query = 'insert into channel (id, kind, party_id) values ($1, $2, $3)'
-  await (client ?? pool).query(query, [id, kind, partyId ?? null])
+  const values = [id, kind, partyId ?? null]
+  if (client) await client.query(query, values)
+  else await pool.query(query, values)
   return id
 }
 

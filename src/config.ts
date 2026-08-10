@@ -13,21 +13,40 @@ const parseEndpoints = (raw: string | undefined): Record<string, string> => {
   }
 }
 
+/**
+ * 값을 **읽을 때** 확인한다. 모듈 로드 시점에 확인하면 `config`를 스치기만 해도
+ * 죽어서, DB와 무관한 순수 로직(가명 규약·UUID v7·상태 전이표)까지 인프라
+ * 없이는 검증할 수 없다. 병목 저장소의 피드백 루프를 느리게 만드는 원인이었다.
+ */
 export const config = {
   // 단일 호스트 내부 통신 — 리버스 프록시·공개 TLS 없이 호스트 내부 주소를 쓴다
-  host: process.env['HOST'] ?? '127.0.0.1',
-  port: Number(process.env['PORT'] ?? 3000),
-  databaseUrl: required('DATABASE_URL'),
+  get host(): string {
+    return process.env['HOST'] ?? '127.0.0.1'
+  },
+  get port(): number {
+    return Number(process.env['PORT'] ?? 3000)
+  },
+  get databaseUrl(): string {
+    return required('DATABASE_URL')
+  },
 
   // 가명 pepper. 순환하지 않으며 society만 보유한다 — 유출이 곧 전체 이력의
   // 재식별이므로 mentor PRIVATE_DATA_KEY와 동급으로 관리한다 (결정서 §3.3)
-  pepper: required('PEPPER'),
+  get pepper(): string {
+    return required('PEPPER')
+  },
 
   // terra가 아직 없으면 비워 둔다 — 이벤트는 Outbox에 쌓여 있다가 나중에 나간다
-  terraEndpoint: process.env['TERRA_ENDPOINT'],
-  pollIntervalMs: Number(process.env['JOB_POLL_INTERVAL_MS'] ?? 1000),
+  get terraEndpoint(): string | undefined {
+    return process.env['TERRA_ENDPOINT']
+  },
+  get pollIntervalMs(): number {
+    return Number(process.env['JOB_POLL_INTERVAL_MS'] ?? 1000)
+  },
 
   // 1차에는 endpoint를 배포 설정의 고정 목록으로 둔다 — ANS는 GCP에 있고
   // 1차는 자체 서버다. ANS 등재 후 resolve 호출로 대체된다 (결정서 §9.4-4)
-  agentEndpoints: parseEndpoints(process.env['AGENT_ENDPOINTS']),
+  get agentEndpoints(): Record<string, string> {
+    return parseEndpoints(process.env['AGENT_ENDPOINTS'])
+  },
 }
