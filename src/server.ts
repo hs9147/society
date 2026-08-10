@@ -4,6 +4,7 @@ import Fastify, { type FastifyInstance } from 'fastify'
 import { ping } from './db.js'
 import { getParticipant, listAgents, register } from './directory.js'
 import { DomainError } from './errors.js'
+import { continueConsult, listExchanges, startConsult } from './gateway.js'
 import {
   type FileRef,
   type MemberKind,
@@ -190,6 +191,50 @@ export const buildServer = (): FastifyInstance => {
 
   // endpoint는 저장된 값이 아니라 고정 목록에서 해석한 결과다 (결정서 §9.4-4)
   app.get('/agents', async (_request, reply) => reply.send(await listAgents()))
+
+  // S-7 Agent Gateway — C3 자문. society 채널에서 출발한 것만 다룬다
+  app.post('/channels/:channelId/consults', async (request, reply) => {
+    const { channelId } = request.params as { channelId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+
+    if (!isNonEmptyString(body['initiatorRef'])) throw new DomainError('initiatorRef가 없다', 400)
+    if (!isNonEmptyString(body['ansName'])) throw new DomainError('ansName이 없다', 400)
+    if (!isNonEmptyString(body['utterance'])) throw new DomainError('utterance가 없다', 400)
+
+    const userToken = typeof body['userToken'] === 'string' ? body['userToken'] : undefined
+    return reply
+      .code(201)
+      .send(
+        await startConsult(
+          channelId,
+          body['initiatorRef'],
+          body['ansName'],
+          body['utterance'],
+          userToken,
+        ),
+      )
+  })
+
+  app.post('/consults/:consultId/answers', async (request, reply) => {
+    const { consultId } = request.params as { consultId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+
+    if (!isNonEmptyString(body['participantRef'])) {
+      throw new DomainError('participantRef가 없다', 400)
+    }
+    if (!isNonEmptyString(body['answer'])) throw new DomainError('answer가 없다', 400)
+
+    const userToken = typeof body['userToken'] === 'string' ? body['userToken'] : undefined
+    return reply.send(
+      await continueConsult(consultId, body['participantRef'], body['answer'], userToken),
+    )
+  })
+
+  // Gateway의 감사 증적 — mentor 요청에 참여자 식별자가 없다는 것이 여기서 확인된다
+  app.get('/consults/:consultId/exchanges', async (request, reply) => {
+    const { consultId } = request.params as { consultId: string }
+    return reply.send(await listExchanges(consultId))
+  })
 
   // F6 — 지금 가능한 전이를 slime의 UI Intent Proposal로 노출한다 (I-1)
   app.get('/parties/:partyId/ui-intents', async (request, reply) => {

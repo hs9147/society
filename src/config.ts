@@ -49,4 +49,9 @@ export const config = {
   get agentEndpoints(): Record<string, string> {
     return parseEndpoints(process.env['AGENT_ENDPOINTS'])
   },
+
+  // mentor행 서비스 신원의 공유 비밀. 1차는 토큰 교환이 없다 (1차 답변 Q-6)
+  get agentServiceToken(): string | undefined {
+    return process.env['AGENT_SERVICE_TOKEN']
+  },
 }

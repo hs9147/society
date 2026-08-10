@@ -40,7 +40,7 @@ test('에이전트 3종이 Directory에 등록되고 고정 목록으로 endpoin
     const response = await app.inject({
       method: 'POST',
       url: '/participants',
-      payload: { kind: 'agent', displayName: agent.displayName, ansName: agent.ansName, trustTier: 'family' },
+      payload: { kind: 'agent', displayName: agent.displayName, ansName: agent.ansName, trustTier: 'domain' },
     })
     assert.equal(response.statusCode, 201)
   }
@@ -55,7 +55,7 @@ test('에이전트 3종이 Directory에 등록되고 고정 목록으로 endpoin
   for (const agent of agents) {
     assert.ok(agent.endpoint, `${agent.ansName}의 endpoint가 해석되지 않았다`)
     assert.match(agent.endpoint, /^http/)
-    assert.equal(agent.trustTier, 'family')
+    assert.equal(agent.trustTier, 'domain')
   }
 })
 
@@ -103,7 +103,7 @@ test('에이전트는 ansName과 trustTier가 있어야 한다', async () => {
   const person = await app.inject({
     method: 'POST',
     url: '/participants',
-    payload: { kind: 'person', displayName: '밥', ansName: 'bob.ans', trustTier: 'family' },
+    payload: { kind: 'person', displayName: '밥', ansName: 'bob.ans', trustTier: 'domain' },
   })
   assert.equal(person.statusCode, 400)
 })
@@ -116,7 +116,7 @@ test('고정 목록에 없는 ANS 이름은 endpoint가 해석되지 않는다',
       kind: 'agent',
       displayName: '미등재',
       ansName: 'unknown.chofam.ans',
-      trustTier: 'external',
+      trustTier: 'community',
     },
   })
 
