@@ -44,6 +44,8 @@ const startIssuer = async (): Promise<{ url: string; server: Server }> => {
   return { url, server }
 }
 
+const OPERATOR = 'rehearsal-operator'
+
 const mint = (issuer: string, subject: string): string => {
   const header = b64({ alg: 'RS256', typ: 'JWT', kid: KID })
   const payload = b64({
@@ -63,6 +65,8 @@ const record = (item: string, ok: boolean, detail: string): void => {
 
 const issuer = await startIssuer()
 process.env['OIDC_ISSUER'] = issuer.url
+// 명부에 넣는 것은 운영자만 한다 (4차 답변 A-1). 리허설도 예외가 아니다
+process.env['OPERATOR_SUBJECTS'] = OPERATOR
 
 await migrate()
 const app = buildServer()
@@ -88,12 +92,15 @@ const json = async (
 }
 
 // ── 준비: 사람 하나와 에이전트 셋을 Directory에 세운다 ────────────────────
+const operatorToken = mint(issuer.url, OPERATOR)
 const person = (await json('POST', '/participants', {
+  token: operatorToken,
   payload: { kind: 'person', displayName: '리허설 참여자' },
 })).body['id'] as string
 
 const subject = `rehearsal-${person}`
 await json('POST', '/identities', {
+  token: operatorToken,
   payload: { issuer: issuer.url, subject, participantId: person },
 })
 const token = mint(issuer.url, subject)
@@ -101,6 +108,7 @@ const token = mint(issuer.url, subject)
 const agents = Object.keys(config.agentEndpoints)
 for (const ansName of agents) {
   await json('POST', '/participants', {
+    token: operatorToken,
     payload: { kind: 'agent', displayName: ansName, ansName, trustTier: 'domain' },
   })
 }

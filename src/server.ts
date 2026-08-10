@@ -3,7 +3,7 @@ import path from 'node:path'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { ping } from './db.js'
 import { getParticipant, listAgents, register } from './directory.js'
-import { linkIdentity, resolveActor } from './auth.js'
+import { linkIdentity, requireOperator, resolveActor } from './auth.js'
 import { DomainError } from './errors.js'
 import { continueConsult, listExchanges, startConsult } from './gateway.js'
 import {
@@ -54,8 +54,18 @@ const actorOf = async (request: { headers: Record<string, unknown> }): Promise<s
   return resolveActor(header.slice('Bearer '.length))
 }
 
-const tokenOf = (request: { headers: Record<string, unknown> }): string =>
-  String(request.headers['authorization']).slice('Bearer '.length)
+const tokenOf = (request: { headers: Record<string, unknown> }): string => {
+  const header = request.headers['authorization']
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) {
+    throw new DomainError('인증이 필요하다', 401)
+  }
+  return header.slice('Bearer '.length)
+}
+
+/** Directory 명부에 넣는 것은 관리 행위다 — Directory가 참여자를 소유한다(S-6) */
+const operatorOf = async (request: { headers: Record<string, unknown> }): Promise<void> => {
+  await requireOperator(tokenOf(request))
+}
 
 export const buildServer = (): FastifyInstance => {
   const app = Fastify()
@@ -165,8 +175,10 @@ export const buildServer = (): FastifyInstance => {
     return reply.send(await listDecisions(partyId))
   })
 
-  // S-6 Directory — 참여자를 소유한다. 에이전트는 참여자의 한 종류다
+  // S-6 Directory — 참여자를 소유한다. 에이전트는 참여자의 한 종류다.
+  // 등록은 운영자 전용이며 셀프 온보딩은 M3 C4와 함께 온다 (4차 답변 A-1)
   app.post('/participants', async (request, reply) => {
+    await operatorOf(request)
     const body = (request.body ?? {}) as Record<string, unknown>
     const kind = body['kind']
     if (kind !== 'person' && kind !== 'agent') {
@@ -189,10 +201,10 @@ export const buildServer = (): FastifyInstance => {
     )
   })
 
-  // 발급자 신원을 Directory 참여자에 잇는다.
-  // 주의 — 이 경로와 참여자 등록은 아직 보호되지 않는다. 관리·부트스트랩
-  // 모델이 지시서에 없어 S-5a 범위 밖으로 두었다
+  // 발급자 신원을 Directory 참여자에 잇는다. **운영자 전용이다** —
+  // 열어 두면 누구나 남의 참여자에 자기 subject를 이어 그 사람으로 행세한다
   app.post('/identities', async (request, reply) => {
+    await operatorOf(request)
     const body = (request.body ?? {}) as Record<string, unknown>
     if (!isNonEmptyString(body['issuer'])) throw new DomainError('issuer가 없다', 400)
     if (!isNonEmptyString(body['subject'])) throw new DomainError('subject가 없다', 400)
@@ -257,6 +269,7 @@ export const buildServer = (): FastifyInstance => {
 
     if (!isNonEmptyString(body['ansName'])) throw new DomainError('ansName이 없다', 400)
     if (!isNonEmptyString(body['utterance'])) throw new DomainError('utterance가 없다', 400)
+    const skill = isNonEmptyString(body['skill']) ? body['skill'] : undefined
 
     // 대리 경로에 넘기는 사용자 토큰이 곧 이 요청의 토큰이다
     const actor = await actorOf(request)
@@ -269,6 +282,7 @@ export const buildServer = (): FastifyInstance => {
           body['ansName'],
           body['utterance'],
           tokenOf(request),
+          skill,
         ),
       )
   })

@@ -62,4 +62,14 @@ export const config = {
   get oidcAudience(): string {
     return required('OIDC_AUDIENCE')
   },
+
+  // 주관자가 발급하는 운영자 자격. 별도 인증 체계를 만들지 않고 S-5a의 토큰
+  // 검증 골격에 판별만 얹는다 (4차 답변 A-1). 배포 설정의 고정 목록이라는
+  // 점에서 AGENT_ENDPOINTS와 같은 관례다
+  get operatorSubjects(): string[] {
+    return (process.env['OPERATOR_SUBJECTS'] ?? '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0)
+  },
 }

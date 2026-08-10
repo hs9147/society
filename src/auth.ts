@@ -93,6 +93,25 @@ export const resolveActor = async (token: string): Promise<string> => {
   return participantId
 }
 
+/**
+ * 운영자 자격 확인. **Directory 연결을 요구하지 않는다** — 최초 참여자를
+ * 만드는 경로이므로 명부에 아무도 없는 상태에서도 통해야 한다.
+ *
+ * 셀프 온보딩은 1차에 없다(4차 답변 A-1). 사용자가 스스로 Directory에
+ * 들어오는 흐름은 **M3의 C4(모집)와 함께** 설계한다 — 모집이 곧 "누가 어떤
+ * 자격으로 들어오는가"의 규칙이므로, 그 전에 가입 경로를 열면 규칙 없는
+ * 참여자가 쌓인다.
+ */
+export const requireOperator = async (token: string): Promise<Identity> => {
+  const identity = await verifyToken(token)
+  const operators = config.operatorSubjects
+
+  if (operators.length === 0) throw new DomainError('운영자가 설정되지 않았다', 503)
+  if (!operators.includes(identity.subject)) throw new DomainError('운영자만 할 수 있다', 403)
+
+  return identity
+}
+
 export const linkIdentity = async (
   issuer: string,
   subject: string,
