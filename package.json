@@ -13,7 +13,8 @@
     "verify:pepper": "node --env-file-if-exists=.env dist/bin/verify-pepper.js",
     "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
     "test": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 test/*.test.ts",
-    "test:pure": "node --import tsx --test test/pure.test.ts"
+    "test:pure": "node --import tsx --test test/pure.test.ts",
+    "rehearsal": "node --env-file-if-exists=.env dist/bin/rehearsal.js"
   },
   "dependencies": {
     "fastify": "^5.11.2",

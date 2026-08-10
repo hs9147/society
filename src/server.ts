@@ -26,6 +26,7 @@ import {
   transition,
 } from './party.js'
 import { listDecisions } from './policy-gate.js'
+import { listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
 const isNonEmptyString = (value: unknown): value is string =>
@@ -208,6 +209,46 @@ export const buildServer = (): FastifyInstance => {
 
   // endpoint는 저장된 값이 아니라 고정 목록에서 해석한 결과다 (결정서 §9.4-4)
   app.get('/agents', async (_request, reply) => reply.send(await listAgents()))
+
+  // S-10 Contract Registry — 참조·서명 상태만. 체결을 실행하지 않는다 (I-4)
+  app.post('/parties/:partyId/contracts', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    await actorOf(request)
+
+    const document = readRefPair(body['document'], 'document')
+    if (!document) throw new DomainError('document가 없다', 400)
+
+    const id = await registerContract(partyId, document.ref, document.hash)
+    return reply.code(201).send({ id })
+  })
+
+  app.get('/parties/:partyId/contracts', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    return reply.send(await listContracts(partyId))
+  })
+
+  // 상호평가 수집. 집계식은 D-8이며 아직 열려 있다
+  app.post('/parties/:partyId/evaluations', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['subjectRef'])) throw new DomainError('subjectRef가 없다', 400)
+    if (typeof body['score'] !== 'number') throw new DomainError('score가 없다', 400)
+
+    const id = await submitEvaluation(
+      partyId,
+      await actorOf(request),
+      body['subjectRef'],
+      body['score'],
+    )
+    return reply.code(201).send({ id })
+  })
+
+  // n<5 구간은 비공개다 (결정서 §5.3)
+  app.get('/participants/:participantId/reputation', async (request, reply) => {
+    const { participantId } = request.params as { participantId: string }
+    return reply.send(await reputationOf(participantId))
+  })
 
   // S-7 Agent Gateway — C3 자문. society 채널에서 출발한 것만 다룬다
   app.post('/channels/:channelId/consults', async (request, reply) => {

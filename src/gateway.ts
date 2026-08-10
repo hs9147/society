@@ -194,10 +194,7 @@ const call = async (
   taskId: string,
   request: ConsultRequest,
 ): Promise<TaskResponse> => {
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${credential}` },
-    body: JSON.stringify({
+  const envelope = JSON.stringify({
       jsonrpc: '2.0',
       id: randomUUID(),
       method: 'message/send',
@@ -210,10 +207,19 @@ const call = async (
           parts: [{ kind: 'data', data: request }],
         },
       },
-    }),
   })
 
-  if (!response.ok) throw new DomainError(`자문 요청이 실패했다 — HTTP ${response.status}`, 502)
+  // 상대에 닿지 못한 것과 상대가 거절한 것은 다르다. 뭉개면 리허설에서
+  // "내부 오류"만 남아 무엇이 막혔는지 알 수 없다
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${credential}` },
+    body: envelope,
+  }).catch((error: Error) => {
+    throw new DomainError(`상대에 닿지 못했다 — ${endpoint} (${error.message})`, 502)
+  })
+
+  if (!response.ok) throw new DomainError(`상대가 거절했다 — HTTP ${response.status}`, 502)
   return readTask((await response.json()) as Parameters<typeof readTask>[0])
 }
 
