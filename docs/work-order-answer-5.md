@@ -135,3 +135,45 @@ ethos 카드도 같은 규격이다(`agent-card.controller.ts`). **표시용 `ag
 | **총괄** | IR-1 리허설을 통합 환경에서 실행 — society 수정 ①~③ 반영 후 |
 | **mentor** | M-5 카드에 `serviceBearer` 구분 반영 (지시 편입) |
 | 낡은 항목 | 없음 — 이번 질의 5건 중 4건이 지시·계약의 빈자리였고 전부 메워졌다 |
+
+---
+
+## 보론 (2026-08-10 추가) — Q5-1에 mentor행이 빠져 있었다
+
+**이 답변서는 mentor M-5가 서기 전에 쓰였다.** 그래서 Q5-1이 ethos·afo 두 방언만 실었고, society는 mentor를 ethos와 같은 text 방언으로 읽어 구현했다(`gateway.ts` ROUTES). **그 추정은 절반만 맞고, 지금 형태로는 mentor 호출이 첫 요청에서 거부된다** — mentor는 `params.metadata.skillId`가 **필수**이고 없으면 `INVALID_PARAMS`("this agent does not infer the skill from the message")다.
+
+### mentor (`services/backend/src/http/a2a.ts`) — 제3의 방언이다
+
+```jsonc
+// 요청 — text parts는 맞다. 단 metadata.skillId가 필수다
+{ "jsonrpc": "2.0", "id": "<uuid>", "method": "message/send",
+  "params": {
+    "metadata": { "skillId": "knowledge-query" },   // 필수. "knowledge-query" | "agent-search"
+    "message": {
+      "parts": [{ "kind": "text", "text": "<질의>" }],
+      "contextId": "<선택 — 그대로 되돌아온다. mentor는 이것에 기대 아무것도 저장하지 않는다>"
+    }}}
+
+// 응답 — 동기 완료 Task. artifacts의 name이 skillId다
+{ "result": {
+    "id": "<uuid>", "contextId": "<echo>", "kind": "task",
+    "status": { "state": "completed", "timestamp": "<iso>" },
+    "artifacts": [{ "artifactId": "<uuid>", "name": "<skillId>",
+                    "parts": [{ "kind": "text", "text": "..." }] }]
+}}
+```
+
+| 사실 | |
+|---|---|
+| skill 지목 | **`params.metadata.skillId` 필수** — 본문에서 추측하지 않는다. skill마다 인가가 달라 휴리스틱에 보안 결정을 넘기지 않기 위해서다 |
+| 인증 | `knowledge-query`(자문)는 **serviceBearer 공유 비밀 필수** — 실패는 JSON-RPC 오류 코드가 아니라 **HTTP 401**이다(인증은 전송 계층 관심사). `agent-search`(탐색)는 공개 |
+| `agent-search` 응답 | text part에 **`{"names":[...]}` JSON 문자열** — 이름까지만, 주소 없음(endpoint 해석은 ANS의 일) |
+| `taskId` 이어가기 | 없음 — 매 호출 동기 완료 |
+| `messageId` 멱등 | 없음 — 실행성 skill이 없어 규격 E4의 요구 대상이 아니다(v1.3) |
+| 리허설 경로 | **`knowledge-query`도 생성 모델 없이 돈다** — 검색 기반이라 M-2의 `unavailable-gemini` 상태에서도 왕복이 성립한다 |
+
+### society 수정 ⑤
+
+ROUTES의 mentor행에 `wire: 'text'`만으로는 부족하다 — **`metadata.skillId`를 싣는 제3형이 필요하다.** 방언이 셋이라는 것이 최종 상태다: ethos(text, skill 필드 없음) · afo(data part `{skill, input}`) · mentor(text + `metadata.skillId`). Q5-5의 서비스 신원 구분은 이미 맞게 구현돼 있다.
+
+**Q5-1의 결론("상대별 분기가 규격의 상태다")은 세 번째 상대에서 다시 실증됐다** — 이 보론이 늦은 것은 답변서가 코드보다 먼저였기 때문이고, M-5가 선 지금 세 방언 전부가 코드에서 읽은 것이다.
