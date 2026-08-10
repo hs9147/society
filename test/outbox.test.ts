@@ -3,8 +3,8 @@ import { createServer, type Server } from 'node:http'
 import { after, before, test } from 'node:test'
 import { pool, transaction } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
-import { EVENT_TYPES, type Envelope, drainOutbox, enqueue } from '../src/outbox.js'
-import { pid } from '../src/pseudonym.js'
+import { EVENT_TYPES, type Envelope, drainOutbox, enqueue, replayRejected } from '../src/outbox.js'
+import { pepperFingerprint, pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
 import { uuidv7 } from '../src/uuidv7.js'
 
@@ -167,6 +167,41 @@ test('terra의 거부는 재시도하지 않고 영구 실패 큐로 간다', as
 
   // 다음 주기에 다시 나가지 않는다
   assert.deepEqual(await drainOutbox(endpoint), { sent: 0, rejected: 0, deferred: 0 })
+})
+
+test('거부된 행은 같은 id로 재생된다 — 새 id를 쓰지 않는다', async () => {
+  const id = await transaction((client) =>
+    enqueue(client, 'society.party.transition', 'PID', { partyPid: 'PID', from: 'A', to: 'B' }),
+  )
+
+  rejectNext = true
+  await drainOutbox(endpoint)
+  const rejected = await pool.query<{ status: string }>('select status from outbox where id = $1', [
+    id,
+  ])
+  assert.equal(rejected.rows[0]?.status, 'rejected')
+
+  // 원인을 고쳤다고 보고 같은 행을 되돌린다
+  assert.equal(await replayRejected(id), true)
+
+  received.length = 0
+  await drainOutbox(endpoint)
+
+  const replayed = received.find((item) => item.envelope.id === id)
+  assert.ok(replayed, '재생된 이벤트가 도착하지 않았다')
+  assert.equal(replayed.messageId, id, '재생에 새 id가 쓰였다')
+
+  const sent = await pool.query<{ status: string }>('select status from outbox where id = $1', [id])
+  assert.equal(sent.rows[0]?.status, 'sent')
+
+  // rejected가 아닌 행은 되돌리지 않는다
+  assert.equal(await replayRejected(id), false)
+})
+
+test('pepper 지문이 같은 pepper에서 재현된다 (K2)', () => {
+  const first = pepperFingerprint()
+  assert.equal(pepperFingerprint(), first, '같은 pepper인데 지문이 달라졌다')
+  assert.match(first, /^[A-Z2-7]{26}$/)
 })
 
 test('일시 오류는 pending으로 남아 다음 주기에 다시 나간다', async () => {

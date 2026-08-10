@@ -10,6 +10,7 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "start": "node --env-file-if-exists=.env dist/index.js",
+    "verify:pepper": "node --env-file-if-exists=.env dist/bin/verify-pepper.js",
     "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
     "test": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 test/*.test.ts"
   },
