@@ -86,7 +86,7 @@ society DB는 S-1에서 생성되므로 INFRA-3(mentor·ethos 대상) 시점에�
 
 **"가명화가 이 문제를 풀지 않는다"가 맞다.** 원인은 재식별이 아니라 필드 의미 불일치이므로 값을 가리는 것으로는 해결되지 않는다.
 
-**afo가 [2차 재질의서](https://github.com/hs9147/afo/blob/main/docs/afo-work-order-inquiry-2.md)에서 개명 완료를 보고했다**(커밋 `57b65a3`).
+**afo가 [2차 재질의서](https://github.com/hs9147/afo/blob/main/docs/work-order-inquiry-2.md)에서 개명 완료를 보고했다**(커밋 `57b65a3`).
 
 > A-1 `householdId` 개명 — **완료.** society 참조는 `partyPid`로 따로 받고 섞지 않는다
 
