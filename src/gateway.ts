@@ -29,21 +29,37 @@ type Route = {
   identity: 'service' | 'delegated'
   deidentify: boolean
   /**
-   * 봉투 방언. **"하나의 봉투"는 없다** — 규격이 메시지 본문 형태를 정하지
+   * 본문 형태. **"하나의 봉투"는 없다** — 규격이 메시지 본문 형태를 정하지
    * 않고 각 카드가 선언하므로 상대마다 다르다(5차 답변 Q5-1).
    *
    * `text`  발화 텍스트 하나만 보낸다. 구조화 페이로드를 받는 자리가 없다
-   * `skill` `{ skill, input }` 래퍼를 data part에 싣는다
+   * `data`  `{ skill, input }` 래퍼를 data part에 싣는다
    */
-  wire: 'text' | 'skill'
+  wire: 'text' | 'data'
+  /**
+   * skill을 지목하는 자리. 없으면 이 상대는 skill을 쓰지 않는다.
+   *
+   * mentor가 본문에서 skill을 추측하지 않는 이유는 **skill마다 인가가 달라
+   * 휴리스틱에 보안 결정을 넘기지 않기 위해서다**(5차 답변 보론).
+   */
+  skillIn?: 'metadata' | 'data'
 }
 
+/**
+ * **방언이 셋이라는 것이 최종 상태다**(5차 답변 Q5-1 + 보론).
+ * 세 상대 모두 코드에서 읽어 확인된 형태다.
+ */
 const ROUTES: Record<string, Route> = {
-  // mentor 방언은 M-5의 카드로 확인된다. 자문 질의라 text로 두었다
-  'mentor.chofam.ans': { identity: 'service', deidentify: true, wire: 'text' },
-  // ethos는 parts[].kind가 z.literal('text')다 — data를 보내면 -32600이다
+  // text parts + params.metadata.skillId. 없으면 INVALID_PARAMS다
+  'mentor.chofam.ans': {
+    identity: 'service',
+    deidentify: true,
+    wire: 'text',
+    skillIn: 'metadata',
+  },
+  // parts[].kind가 z.literal('text')다 — data를 보내면 -32600이다
   'ethos.chofam.ans': { identity: 'delegated', deidentify: false, wire: 'text' },
-  'afo.chofam.ans': { identity: 'delegated', deidentify: false, wire: 'skill' },
+  'afo.chofam.ans': { identity: 'delegated', deidentify: false, wire: 'data', skillIn: 'data' },
 }
 
 /**
@@ -73,6 +89,10 @@ const toParts = (route: Route, request: ConsultRequest): unknown[] => {
   const { skill, utterance, ...context } = request
   return [{ kind: 'data', data: { skill, input: { utterance, ...context } } }]
 }
+
+/** skill을 params에 싣는 상대(mentor)만 metadata를 갖는다 */
+const toMetadata = (route: Route, request: ConsultRequest): object | undefined =>
+  route.skillIn === 'metadata' ? { skillId: request.skill } : undefined
 
 export type ConsultResult = {
   consultId: string
@@ -149,7 +169,8 @@ export const buildRequest = (
   // 호명된 발화 하나만 싣는다 (D-16 ①)
   const request: ConsultRequest = { utterance, channelKind: facts.kind }
 
-  if (route.wire === 'skill') {
+  if (route.skillIn) {
+    // 본문에서 추측하지 않는다 — skill마다 인가가 다르다
     if (!skill) throw new DomainError('이 에이전트는 skill을 지정해야 부른다', 400)
     request.skill = skill
   }
@@ -249,19 +270,21 @@ const call = async (
   route: Route,
   request: ConsultRequest,
 ): Promise<TaskResponse> => {
+  const metadata = toMetadata(route, request)
   const envelope = JSON.stringify({
-      jsonrpc: '2.0',
-      id: randomUUID(),
-      method: 'message/send',
-      params: {
-        message: {
-          role: 'user',
-          messageId: randomUUID(),
-          // 재시도해도 같은 값이다 — 상대가 같은 세션을 돌려준다
-          taskId,
-          parts: toParts(route, request),
-        },
+    jsonrpc: '2.0',
+    id: randomUUID(),
+    method: 'message/send',
+    params: {
+      ...(metadata && { metadata }),
+      message: {
+        role: 'user',
+        messageId: randomUUID(),
+        // 재시도해도 같은 값이다 — 상대가 같은 세션을 돌려준다
+        taskId,
+        parts: toParts(route, request),
       },
+    },
   })
 
   // 상대에 닿지 못한 것과 상대가 거절한 것은 다르다. 뭉개면 리허설에서

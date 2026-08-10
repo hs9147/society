@@ -15,7 +15,12 @@ import { type Actor, makeActor, operatorAuth, startIssuer, stopIssuer } from './
  * Task 왕복의 상대편 절반은 실제 상대가 서야 닫힌다.
  */
 type Part = { kind: string; text?: string; data?: { skill?: string; input?: ConsultRequest } }
-type Received = { authorization: string | undefined; taskId: string; parts: Part[] }
+type Received = {
+  authorization: string | undefined
+  taskId: string
+  parts: Part[]
+  metadata?: { skillId?: string }
+}
 
 const app = buildServer()
 let alice: Actor
@@ -51,12 +56,13 @@ before(async () => {
 
       const call = JSON.parse(raw) as {
         id: string
-        params: { message: { taskId: string; parts: Part[] } }
+        params: { metadata?: { skillId?: string }; message: { taskId: string; parts: Part[] } }
       }
       received.push({
         authorization: request.headers.authorization,
         taskId: call.params.message.taskId,
         parts: call.params.message.parts,
+        ...(call.params.metadata && { metadata: call.params.metadata }),
       })
 
       response.setHeader('content-type', 'application/json')
@@ -231,6 +237,7 @@ test('mentor 요청에 참여자 식별자가 어떤 형태로도 없다', async
   const started = await consult(channelId, alice, {
     ansName: 'mentor.chofam.ans',
     utterance: '벽화 기법을 배우려면',
+    skill: 'knowledge-query',
   })
   assert.equal(started.statusCode, 201)
 
@@ -263,6 +270,7 @@ test('mentor는 서비스 신원, ethos·afo는 사용자 대리로 부른다', 
   await consult(channelId, alice, {
     ansName: 'mentor.chofam.ans',
     utterance: '질문',
+    skill: 'knowledge-query',
   })
   assert.equal(received[0]?.authorization, 'Bearer service-secret')
 
@@ -279,6 +287,41 @@ test('mentor는 서비스 신원, ethos·afo는 사용자 대리로 부른다', 
     utterance: '질문',
   })
   assert.equal(missing.statusCode, 401)
+})
+
+test('mentor는 text parts + params.metadata.skillId로 부른다', async () => {
+  received.length = 0
+  mode = 'completed'
+  const channelId = await openChannelWith(alice)
+
+  const started = await consult(channelId, alice, {
+    ansName: 'mentor.chofam.ans',
+    utterance: '벽화 기법을 배우려면',
+    skill: 'knowledge-query',
+  })
+  assert.equal(started.statusCode, 201)
+
+  // 본문은 text, skill은 params.metadata에 — 본문에서 추측하게 두지 않는다
+  assert.deepEqual(received[0]?.parts, [{ kind: 'text', text: '벽화 기법을 배우려면' }])
+  assert.deepEqual(received[0]?.metadata, { skillId: 'knowledge-query' })
+
+  // skill 없이 부르면 상대에 닿기 전에 막는다 — 없으면 INVALID_PARAMS다
+  const noSkill = await consult(channelId, alice, {
+    ansName: 'mentor.chofam.ans',
+    utterance: '질문',
+  })
+  assert.equal(noSkill.statusCode, 400)
+})
+
+test('ethos에는 metadata를 붙이지 않는다 — 방언이 셋이다', async () => {
+  received.length = 0
+  mode = 'completed'
+  const channelId = await openChannelWith(alice)
+
+  await consult(channelId, alice, { ansName: 'ethos.chofam.ans', utterance: '질문' })
+
+  assert.deepEqual(received[0]?.parts, [{ kind: 'text', text: '질문' }])
+  assert.equal(received[0]?.metadata, undefined, 'ethos에 metadata가 나갔다')
 })
 
 test('afo는 {skill, input} 래퍼로 부르고 가명만 나간다', async () => {
@@ -326,6 +369,7 @@ test('호명된 발화 하나만 전달된다 — 방의 다른 발화는 나가
   await consult(channelId, alice, {
     ansName: 'mentor.chofam.ans',
     utterance: '벽화 기법을 배우려면',
+    skill: 'knowledge-query',
   })
 
   const wire = JSON.stringify(received[0]?.parts)
