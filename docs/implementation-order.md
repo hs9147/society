@@ -1,0 +1,58 @@
+# 구현 지시서 — society (IR-1)
+
+> **기준일:** 2026-08-10
+> **근거:** [총괄 구현 지시](https://github.com/hs9147/chofam/blob/main/docs/implementation-orders.md) · [진행 가능 목록](feasible-scope.md) · [업무지시서](work-order.md)
+
+---
+
+## 0. 상황 — 상대 셋 중 둘의 카드가 이미 서 있다
+
+| 상대 | 카드 | A2A 서버 |
+|---|---|---|
+| afo | ✅ `GET /.well-known/agent-card.json` 무인증 공개 | ✅ JSON-RPC, **JWKS 없으면 기동 거부** |
+| ethos | ✅ 컨트롤러 존재 — 단 `A2A_BASE_URL` 미설정 시 의도적 404 | ✅ `POST /a2a`, 분당 60회 한도 |
+| **mentor** | ❌ **없음 — M-5로 이번 라운드에 온다** | ❌ |
+
+**mentor를 기다리며 멈추지 않는다.** S-7a 골격과 ethos·afo 두 왕복은 지금 만들 수 있고, mentor는 M-5가 서면 같은 경로에 추가된다.
+
+---
+
+## 1. S-7a — Agent Gateway (mentor · ethos)
+
+| | |
+|---|---|
+| 착수 조건 | S-6 Directory 완료(됨) · 상대 카드 — **ethos는 지금, mentor는 M-5 후** |
+| 경로 | Directory의 고정 목록(`AGENT_ENDPOINTS`)으로 endpoint 해석 → JSON-RPC `message/send`. **1차는 ANS를 런타임 경로로 쓰지 않는다**(설계 §11.4) |
+| 신원 | **D-11 확정대로 사용자 대리다** — 서비스 신원이 아니다. afo 서버가 검증하는 Bearer가 이것이다 |
+
+### 완료 기준 — 교체된 기준을 쓴다
+
+> **"재시도 시 같은 `session_id`가 돌아온다"** — [ethos 2차 답변 R-1](https://github.com/hs9147/ethos/blob/main/docs/work-order-answer-2.md)
+
+기존 기준("크레딧 이중 차감 없음")은 **결함이 있는 상태에서도 통과한다**는 것이 ethos 실측으로 증명됐다. ethos 쪽 수정(`2354ad8`)은 끝나 있으므로, 게이트웨이 쪽에서 같은 `idempotency-key` 재전송 시 같은 세션이 돌아오는 것을 **왕복 테스트로 확인**한다.
+
+## 2. S-7b — Agent Gateway (afo)
+
+S-7a와 같은 골격. **afo 특유 사항 하나:** afo 서버는 발급자 JWKS 없이 기동을 거부하므로, 리허설에서는 **로컬 키쌍을 만들어 society가 서명하고 afo가 검증**한다. 절차는 afo 지시서 §1에 있다.
+
+## 3. IR-1 왕복 리허설 — **society가 주관한다**
+
+S-7a·S-7b의 완료 기준이 곧 리허설이므로 주관이 자연스럽다.
+
+> **완료 기준** ([총괄 §1](https://github.com/hs9147/chofam/blob/main/docs/implementation-orders.md)):
+> ① 게이트웨이 경유 mentor·ethos·afo 각 1회 Task 왕복 성공
+> ② Outbox → terra Ingest 저장 1건 — 출처 연결 확인(`OBSERVATION.source_id NOT NULL`)
+> ③ 전 과정이 **재현 가능한 스크립트**로 남음
+
+②의 배선은 이미 있다 — `index.ts`가 `terraEndpoint` 설정 시 Outbox 워커를 돌리고, 없으면 이벤트가 Outbox에 남는 설계다. 리허설에서는 endpoint를 넣고 돌린다. terra 쪽 토큰은 `TERRA_INGEST_TOKENS` 공유 비밀이다.
+
+**임시 자격은 커밋하지 않는다**(IR-R3). 스크립트는 생성 절차만 담는다.
+
+---
+
+## 4. 이 라운드 범위 밖
+
+| 항목 | 이유 |
+|---|---|
+| S-5 배포 | **B-1 미결** — 변화 없음. `pepperFingerprint`(착수 조건 2의 수단)는 준비됐다 |
+| S-9 · S-10 · S-11 | Directory↔a_guild 경계 · D-8 · terra T-M3 대기 그대로 |
