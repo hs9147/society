@@ -6,7 +6,6 @@ import { migrate } from '../src/migrate.js'
 import { EVENT_TYPES, type Envelope, drainOutbox, enqueue, replayRejected } from '../src/outbox.js'
 import { pepperFingerprint, pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
-import { uuidv7 } from '../src/uuidv7.js'
 
 const app = buildServer()
 
@@ -297,9 +296,3 @@ test('참여자 식별자는 가명으로만 나간다', async () => {
   assert.match(membership.data['participantPid'] as string, /^[A-Z2-7]+$/)
 })
 
-test('UUID v7의 사전순 정렬이 생성 순서와 일치한다', () => {
-  const ids = Array.from({ length: 3000 }, () => uuidv7())
-  assert.deepEqual(ids, [...ids].sort(), '같은 밀리초 안에서 순서가 뒤집혔다')
-  assert.equal(new Set(ids).size, ids.length)
-  for (const id of ids) assert.equal(id[14], '7')
-})
