@@ -85,8 +85,12 @@ export type DrainResult = { sent: number; rejected: number; deferred: number }
  * 거부(JSON-RPC error)는 영구 실패다. 재시도하지 않고 rejected로 옮긴다.
  * 일시 오류(네트워크·5xx)는 pending으로 남겨 다음 주기에 다시 시도한다.
  *
- * 거부분의 재전송은 배선하지 않았다 — 새 `id`를 쓰면 `time`과 `id`의 순서
- * 일치 전제가 어긋난다(2차 질의 Q2-1). 확정 전까지 rejected에 쌓아 둔다.
+ * 재전송은 **같은 `id`로 같은 Outbox 행을 다시 보내는 것**이다(2차 답변 Q2-1).
+ * terra의 거부는 저장 전에 일어나므로 거부된 `id`는 terra에 들어간 적이 없고,
+ * `id`를 바꾸면 오히려 `time`과 `id`의 순서 일치 전제가 깨진다. 거부는 대부분
+ * 발신 측 버그이므로 고친 뒤 그 행을 재생(replay)하는 것이 정상 경로다.
+ *
+ * M1에서는 재생을 자동화하지 않는다 — rejected에 쌓아 두고 사람이 확인한다.
  */
 export const drainOutbox = async (endpoint: string, limit = 50): Promise<DrainResult> => {
   const { rows } = await pool.query<OutboxRow>(
