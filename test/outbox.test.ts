@@ -6,6 +6,7 @@ import { migrate } from '../src/migrate.js'
 import { EVENT_TYPES, type Envelope, drainOutbox, enqueue, replayRejected } from '../src/outbox.js'
 import { pepperFingerprint, pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
+import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
 
 const app = buildServer()
 
@@ -16,8 +17,12 @@ let rejectNext = false
 let terra: Server
 let endpoint = ''
 
+let alice: Actor
+
 before(async () => {
+  await startIssuer()
   await migrate()
+  alice = await makeActor(app, 'alice')
   // drainOutbox는 배치(기본 50건)로 나간다. 이전 실행이 남긴 pending이 앞자리를
   // 차지하면 이번 실행의 이벤트가 배치에 들어오지 못한다
   await pool.query('truncate outbox')
@@ -57,6 +62,7 @@ before(async () => {
 })
 
 after(async () => {
+  await stopIssuer()
   await new Promise<void>((resolve) => terra.close(() => resolve()))
   await app.close()
   await pool.end()
@@ -70,12 +76,14 @@ const runParty = async (): Promise<string> => {
   await app.inject({
     method: 'POST',
     url: `/parties/${created.partyId}/transitions`,
+    headers: alice.auth,
     payload: { to: 'Recruiting' },
   })
   await app.inject({
     method: 'PUT',
     url: `/parties/${created.partyId}/roles/도안`,
-    payload: { filledBy: 'alice' },
+    headers: alice.auth,
+    payload: { filledBy: alice.participantId },
   })
   return created.partyId
 }
@@ -254,23 +262,27 @@ test('메시지 본문이 어떤 이벤트에도 실리지 않는다', async () 
   await app.inject({
     method: 'POST',
     url: `/parties/${created.partyId}/transitions`,
+    headers: alice.auth,
     payload: { to: 'Recruiting' },
   })
   await app.inject({
     method: 'PUT',
     url: `/parties/${created.partyId}/roles/도안`,
-    payload: { filledBy: 'alice' },
+    headers: alice.auth,
+    payload: { filledBy: alice.participantId },
   })
 
   const secret = '기밀한대화내용NEVER_IN_EVENTS'
   await app.inject({
     method: 'POST',
     url: `/channels/${created.channelId}/messages`,
-    payload: { authorRef: 'alice', body: secret },
+    headers: alice.auth,
+    payload: { body: secret },
   })
   await app.inject({
     method: 'DELETE',
-    url: `/channels/${created.channelId}/members/alice`,
+    url: `/channels/${created.channelId}/members`,
+    headers: alice.auth,
   })
 
   const { rows } = await pool.query<{ payload: string }>('select data::text as payload from outbox')
@@ -290,9 +302,9 @@ test('참여자 식별자는 가명으로만 나간다', async () => {
   assert.ok(membership)
 
   const payload = JSON.stringify(membership)
-  assert.ok(!payload.includes('alice'), '실명이 이벤트에 실렸다')
+  assert.ok(!payload.includes(alice.participantId), '원본 참여자 id가 이벤트에 실렸다')
   assert.ok(!payload.includes(partyId), '원본 파티 id가 이벤트에 실렸다')
-  assert.equal(membership.data['participantPid'], pid('participant', 'alice'))
+  assert.equal(membership.data['participantPid'], pid('participant', alice.participantId))
   assert.match(membership.data['participantPid'] as string, /^[A-Z2-7]+$/)
 })
 

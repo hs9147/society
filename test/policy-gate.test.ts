@@ -7,14 +7,19 @@ import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
 import { RULE_VERSION } from '../src/policy-gate.js'
 import { buildServer } from '../src/server.js'
+import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
 
 const app = buildServer()
+let alice: Actor
 
 before(async () => {
+  await startIssuer()
   await migrate()
+  alice = await makeActor(app, 'alice')
 })
 
 after(async () => {
+  await stopIssuer()
   await app.close()
   await pool.end()
 })
@@ -41,6 +46,7 @@ test('Draft → Recruiting이 society 규칙으로 판정되고 기록이 남는
   const moved = await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/transitions`,
+    headers: alice.auth,
     payload: { to: 'Recruiting' },
   })
   assert.equal(moved.statusCode, 200)
@@ -65,6 +71,7 @@ test('규칙에 걸리면 전이가 막히고 거부 기록이 남는다', async
   const blocked = await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/transitions`,
+    headers: alice.auth,
     payload: { to: 'Recruiting' },
   })
   assert.equal(blocked.statusCode, 409)
@@ -87,16 +94,19 @@ test('규칙이 없는 전이는 판정 기록을 만들지 않는다', async ()
   await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/transitions`,
+    headers: alice.auth,
     payload: { to: 'Recruiting' },
   })
   await app.inject({
     method: 'PUT',
     url: `/parties/${partyId}/roles/도안`,
-    payload: { filledBy: 'alice' },
+    headers: alice.auth,
+    payload: { filledBy: alice.participantId },
   })
   await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/transitions`,
+    headers: alice.auth,
     payload: { to: 'Contracting' },
   })
 
@@ -109,6 +119,7 @@ test('상태 기계가 막는 전이는 판정 대상이 아니다', async () =>
   const skipped = await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/transitions`,
+    headers: alice.auth,
     payload: { to: 'Executing' },
   })
   assert.equal(skipped.statusCode, 409)
@@ -120,6 +131,7 @@ test('판정 기록은 append-only다', async () => {
   await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/transitions`,
+    headers: alice.auth,
     payload: { to: 'Recruiting' },
   })
 

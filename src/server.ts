@@ -3,7 +3,9 @@ import path from 'node:path'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { ping } from './db.js'
 import { getParticipant, listAgents, register } from './directory.js'
+import { linkIdentity, resolveActor } from './auth.js'
 import { DomainError } from './errors.js'
+import { continueConsult, listExchanges, startConsult } from './gateway.js'
 import {
   type FileRef,
   type MemberKind,
@@ -24,6 +26,7 @@ import {
   transition,
 } from './party.js'
 import { listDecisions } from './policy-gate.js'
+import { listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
 const isNonEmptyString = (value: unknown): value is string =>
@@ -38,6 +41,21 @@ const readRefPair = (value: unknown, field: string): FileRef | undefined => {
   }
   return { ref: pair['ref'], hash: pair['hash'] }
 }
+
+/**
+ * 행위자는 **토큰에서만** 나온다. 본문에서 받으면 남의 이름으로 쓸 수 있고,
+ * 그러면 D-9의 "참여자별 명시적 확인"이 증적 구실을 하지 못한다 (S-5a).
+ */
+const actorOf = async (request: { headers: Record<string, unknown> }): Promise<string> => {
+  const header = request.headers['authorization']
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) {
+    throw new DomainError('인증이 필요하다', 401)
+  }
+  return resolveActor(header.slice('Bearer '.length))
+}
+
+const tokenOf = (request: { headers: Record<string, unknown> }): string =>
+  String(request.headers['authorization']).slice('Bearer '.length)
 
 export const buildServer = (): FastifyInstance => {
   const app = Fastify()
@@ -61,37 +79,27 @@ export const buildServer = (): FastifyInstance => {
     return reply.code(201).send({ id, kind: 'C1' })
   })
 
+  // 자기 자신만 참여시킨다. 남을 넣는 경로는 역할 충원(PUT .../roles/:key)이다
   app.post('/channels/:channelId/members', async (request, reply) => {
     const { channelId } = request.params as { channelId: string }
-    const body = (request.body ?? {}) as Record<string, unknown>
-    const memberKind = body['memberKind']
-    const memberRef = body['memberRef']
-
-    if (memberKind !== 'person' && memberKind !== 'agent') {
-      throw new DomainError('memberKind는 person 또는 agent다', 400)
-    }
-    if (!isNonEmptyString(memberRef)) throw new DomainError('memberRef가 없다', 400)
-
-    await joinChannel(channelId, memberKind as MemberKind, memberRef)
+    await joinChannel(channelId, 'person' as MemberKind, await actorOf(request))
     return reply.code(204).send()
   })
 
-  app.delete('/channels/:channelId/members/:memberRef', async (request, reply) => {
-    const { channelId, memberRef } = request.params as { channelId: string; memberRef: string }
-    await leaveChannel(channelId, memberRef)
+  app.delete('/channels/:channelId/members', async (request, reply) => {
+    const { channelId } = request.params as { channelId: string }
+    await leaveChannel(channelId, await actorOf(request))
     return reply.code(204).send()
   })
 
   app.post('/channels/:channelId/messages', async (request, reply) => {
     const { channelId } = request.params as { channelId: string }
     const body = (request.body ?? {}) as Record<string, unknown>
-
-    if (!isNonEmptyString(body['authorRef'])) throw new DomainError('authorRef가 없다', 400)
     if (typeof body['body'] !== 'string') throw new DomainError('body가 없다', 400)
 
     const posted = await postMessage(
       channelId,
-      body['authorRef'],
+      await actorOf(request),
       body['body'],
       readRefPair(body['file'], 'file'),
     )
@@ -123,6 +131,7 @@ export const buildServer = (): FastifyInstance => {
     const { partyId, roleKey } = request.params as { partyId: string; roleKey: string }
     const body = (request.body ?? {}) as Record<string, unknown>
     if (!isNonEmptyString(body['filledBy'])) throw new DomainError('filledBy가 없다', 400)
+    await actorOf(request)
 
     await fillRole(partyId, roleKey, body['filledBy'])
     return reply.code(204).send()
@@ -131,12 +140,7 @@ export const buildServer = (): FastifyInstance => {
   // 채널 내 참여자별 명시적 확인 (D-9). 외부 전자서명 연동은 비추진이다
   app.post('/parties/:partyId/confirmations', async (request, reply) => {
     const { partyId } = request.params as { partyId: string }
-    const body = (request.body ?? {}) as Record<string, unknown>
-    if (!isNonEmptyString(body['participantRef'])) {
-      throw new DomainError('participantRef가 없다', 400)
-    }
-
-    await confirm(partyId, body['participantRef'])
+    await confirm(partyId, await actorOf(request))
     return reply.code(204).send()
   })
 
@@ -146,7 +150,9 @@ export const buildServer = (): FastifyInstance => {
     if (!isNonEmptyString(body['to'])) throw new DomainError('to가 없다', 400)
 
     const evidence = readRefPair(body['evidence'], 'evidence') as Evidence | undefined
-    return reply.send(await transition(partyId, body['to'] as PartyState, evidence))
+    return reply.send(
+      await transition(partyId, body['to'] as PartyState, await actorOf(request), evidence),
+    )
   })
 
   app.get('/parties/:partyId/transitions', async (request, reply) => {
@@ -183,6 +189,19 @@ export const buildServer = (): FastifyInstance => {
     )
   })
 
+  // 발급자 신원을 Directory 참여자에 잇는다.
+  // 주의 — 이 경로와 참여자 등록은 아직 보호되지 않는다. 관리·부트스트랩
+  // 모델이 지시서에 없어 S-5a 범위 밖으로 두었다
+  app.post('/identities', async (request, reply) => {
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['issuer'])) throw new DomainError('issuer가 없다', 400)
+    if (!isNonEmptyString(body['subject'])) throw new DomainError('subject가 없다', 400)
+    if (!isNonEmptyString(body['participantId'])) throw new DomainError('participantId가 없다', 400)
+
+    await linkIdentity(body['issuer'], body['subject'], body['participantId'])
+    return reply.code(204).send()
+  })
+
   app.get('/participants/:participantId', async (request, reply) => {
     const { participantId } = request.params as { participantId: string }
     return reply.send(await getParticipant(participantId))
@@ -190,6 +209,85 @@ export const buildServer = (): FastifyInstance => {
 
   // endpoint는 저장된 값이 아니라 고정 목록에서 해석한 결과다 (결정서 §9.4-4)
   app.get('/agents', async (_request, reply) => reply.send(await listAgents()))
+
+  // S-10 Contract Registry — 참조·서명 상태만. 체결을 실행하지 않는다 (I-4)
+  app.post('/parties/:partyId/contracts', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    await actorOf(request)
+
+    const document = readRefPair(body['document'], 'document')
+    if (!document) throw new DomainError('document가 없다', 400)
+
+    const id = await registerContract(partyId, document.ref, document.hash)
+    return reply.code(201).send({ id })
+  })
+
+  app.get('/parties/:partyId/contracts', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    return reply.send(await listContracts(partyId))
+  })
+
+  // 상호평가 수집. 집계식은 D-8이며 아직 열려 있다
+  app.post('/parties/:partyId/evaluations', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['subjectRef'])) throw new DomainError('subjectRef가 없다', 400)
+    if (typeof body['score'] !== 'number') throw new DomainError('score가 없다', 400)
+
+    const id = await submitEvaluation(
+      partyId,
+      await actorOf(request),
+      body['subjectRef'],
+      body['score'],
+    )
+    return reply.code(201).send({ id })
+  })
+
+  // n<5 구간은 비공개다 (결정서 §5.3)
+  app.get('/participants/:participantId/reputation', async (request, reply) => {
+    const { participantId } = request.params as { participantId: string }
+    return reply.send(await reputationOf(participantId))
+  })
+
+  // S-7 Agent Gateway — C3 자문. society 채널에서 출발한 것만 다룬다
+  app.post('/channels/:channelId/consults', async (request, reply) => {
+    const { channelId } = request.params as { channelId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+
+    if (!isNonEmptyString(body['ansName'])) throw new DomainError('ansName이 없다', 400)
+    if (!isNonEmptyString(body['utterance'])) throw new DomainError('utterance가 없다', 400)
+
+    // 대리 경로에 넘기는 사용자 토큰이 곧 이 요청의 토큰이다
+    const actor = await actorOf(request)
+    return reply
+      .code(201)
+      .send(
+        await startConsult(
+          channelId,
+          actor,
+          body['ansName'],
+          body['utterance'],
+          tokenOf(request),
+        ),
+      )
+  })
+
+  app.post('/consults/:consultId/answers', async (request, reply) => {
+    const { consultId } = request.params as { consultId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+
+    if (!isNonEmptyString(body['answer'])) throw new DomainError('answer가 없다', 400)
+
+    const actor = await actorOf(request)
+    return reply.send(await continueConsult(consultId, actor, body['answer'], tokenOf(request)))
+  })
+
+  // Gateway의 감사 증적 — mentor 요청에 참여자 식별자가 없다는 것이 여기서 확인된다
+  app.get('/consults/:consultId/exchanges', async (request, reply) => {
+    const { consultId } = request.params as { consultId: string }
+    return reply.send(await listExchanges(consultId))
+  })
 
   // F6 — 지금 가능한 전이를 slime의 UI Intent Proposal로 노출한다 (I-1)
   app.get('/parties/:partyId/ui-intents', async (request, reply) => {

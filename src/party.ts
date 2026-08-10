@@ -188,6 +188,7 @@ const runGate = async (partyId: string, to: PartyState): Promise<void> => {
 export const transition = async (
   partyId: string,
   to: PartyState,
+  actorRef: string,
   evidence?: Evidence,
 ): Promise<{ from: PartyState; to: PartyState }> => {
   await runGate(partyId, to)
@@ -209,9 +210,18 @@ export const transition = async (
     )
     await client.query(
       `insert into transition_event
-         (id, party_id, from_state, to_state, evidence_ref, evidence_hash, message_id)
-       values ($1, $2, $3, $4, $5, $6, $7)`,
-      [randomUUID(), partyId, from, to, evidence?.ref ?? null, evidence?.hash ?? null, messageId],
+         (id, party_id, from_state, to_state, evidence_ref, evidence_hash, message_id, actor_ref)
+       values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        randomUUID(),
+        partyId,
+        from,
+        to,
+        evidence?.ref ?? null,
+        evidence?.hash ?? null,
+        messageId,
+        actorRef,
+      ],
     )
     await client.query('update party set state = $1 where id = $2', [to, partyId])
 
@@ -265,6 +275,7 @@ export type TransitionRecord = {
   to: PartyState
   evidence: Evidence | null
   messageId: string
+  actorRef: string | null
   occurredAt: Date
 }
 
@@ -275,9 +286,10 @@ export const listTransitions = async (partyId: string): Promise<TransitionRecord
     evidence_ref: string | null
     evidence_hash: string | null
     message_id: string
+    actor_ref: string | null
     occurred_at: Date
   }>(
-    `select from_state, to_state, evidence_ref, evidence_hash, message_id, occurred_at
+    `select from_state, to_state, evidence_ref, evidence_hash, message_id, actor_ref, occurred_at
        from transition_event where party_id = $1 order by occurred_at, id`,
     [partyId],
   )
@@ -290,6 +302,7 @@ export const listTransitions = async (partyId: string): Promise<TransitionRecord
         ? { ref: row.evidence_ref, hash: row.evidence_hash }
         : null,
     messageId: row.message_id,
+    actorRef: row.actor_ref,
     occurredAt: row.occurred_at,
   }))
 }
