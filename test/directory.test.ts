@@ -3,6 +3,7 @@ import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
 import { buildServer } from '../src/server.js'
+import { operatorAuth, startIssuer, stopIssuer } from './support.js'
 
 /**
  * 고정 목록을 테스트가 직접 세운다 — 주변 환경의 `AGENT_ENDPOINTS`에
@@ -18,12 +19,14 @@ process.env['AGENT_ENDPOINTS'] = JSON.stringify({
 const app = buildServer()
 
 before(async () => {
+  await startIssuer()
   await migrate()
   // ANS 이름이 유일하므로 반복 실행하려면 비우고 시작해야 한다
   await pool.query('truncate participant cascade')
 })
 
 after(async () => {
+  await stopIssuer()
   await app.close()
   await pool.end()
 })
@@ -40,6 +43,7 @@ test('에이전트 3종이 Directory에 등록되고 고정 목록으로 endpoin
     const response = await app.inject({
       method: 'POST',
       url: '/participants',
+      headers: operatorAuth(),
       payload: { kind: 'agent', displayName: agent.displayName, ansName: agent.ansName, trustTier: 'domain' },
     })
     assert.equal(response.statusCode, 201)
@@ -78,6 +82,7 @@ test('사람도 같은 Directory가 소유한다 — 별도 레지스트리가 �
     await app.inject({
       method: 'POST',
       url: '/participants',
+      headers: operatorAuth(),
       payload: { kind: 'person', displayName: '앨리스', orgRef: 'a_guild://orgs/7' },
     })
   ).json() as { id: string; kind: string }
@@ -96,6 +101,7 @@ test('에이전트는 ansName과 trustTier가 있어야 한다', async () => {
   const missing = await app.inject({
     method: 'POST',
     url: '/participants',
+    headers: operatorAuth(),
     payload: { kind: 'agent', displayName: '이름만' },
   })
   assert.equal(missing.statusCode, 400)
@@ -103,6 +109,7 @@ test('에이전트는 ansName과 trustTier가 있어야 한다', async () => {
   const person = await app.inject({
     method: 'POST',
     url: '/participants',
+    headers: operatorAuth(),
     payload: { kind: 'person', displayName: '밥', ansName: 'bob.ans', trustTier: 'domain' },
   })
   assert.equal(person.statusCode, 400)
@@ -112,6 +119,7 @@ test('고정 목록에 없는 ANS 이름은 endpoint가 해석되지 않는다',
   await app.inject({
     method: 'POST',
     url: '/participants',
+    headers: operatorAuth(),
     payload: {
       kind: 'agent',
       displayName: '미등재',

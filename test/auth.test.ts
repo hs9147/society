@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
 import { buildServer } from '../src/server.js'
-import { type Actor, makeActor, mintToken, startIssuer, stopIssuer } from './support.js'
+import { type Actor, makeActor, mintToken, operatorAuth, startIssuer, stopIssuer } from './support.js'
 
 const app = buildServer()
 let alice: Actor
@@ -143,6 +143,56 @@ test('체결 확인의 주체가 검증된 신원으로 남는다 (D-9)', async 
     [party.partyId],
   )
   assert.equal(rows[0]?.participant_ref, alice.participantId)
+})
+
+test('Directory 명부에 넣는 것은 운영자만 할 수 있다 (4차 답변 A-1)', async () => {
+  const outsider = mintToken('not-an-operator')
+
+  for (const url of ['/participants', '/identities']) {
+    assert.equal(
+      (await app.inject({ method: 'POST', url, payload: {} })).statusCode,
+      401,
+      `${url}가 무토큰을 통과시켰다`,
+    )
+    assert.equal(
+      (
+        await app.inject({
+          method: 'POST',
+          url,
+          headers: { authorization: `Bearer ${outsider}` },
+          payload: {},
+        })
+      ).statusCode,
+      403,
+      `${url}가 비운영자를 통과시켰다`,
+    )
+  }
+
+  // 셀프 온보딩 경로가 없다 — 사용자는 자기 참여자를 만들지 못한다
+  const selfSignup = await app.inject({
+    method: 'POST',
+    url: '/participants',
+    headers: alice.auth,
+    payload: { kind: 'person', displayName: '내가 만든 나' },
+  })
+  assert.equal(selfSignup.statusCode, 403)
+})
+
+test('운영자는 Directory에 없어도 된다 — 최초 참여자를 만드는 경로다', async () => {
+  const created = await app.inject({
+    method: 'POST',
+    url: '/participants',
+    headers: operatorAuth(),
+    payload: { kind: 'person', displayName: '부트스트랩' },
+  })
+  assert.equal(created.statusCode, 201)
+
+  // 운영자 subject 자체는 어느 참여자에도 연결돼 있지 않다
+  const { rowCount } = await pool.query(
+    'select 1 from identity where subject = $1',
+    ['operator'],
+  )
+  assert.equal(rowCount, 0)
 })
 
 test('Directory에 없는 참여자는 채널에 들어오지 못한다 — DB에서도 막힌다', async () => {

@@ -6,7 +6,7 @@ import type { ConsultRequest } from '../src/gateway.js'
 import { migrate } from '../src/migrate.js'
 import { pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
-import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
+import { type Actor, makeActor, operatorAuth, startIssuer, stopIssuer } from './support.js'
 
 /**
  * 상대 에이전트 대역. mentor·ethos·afo 저장소가 이 세션에 없으므로
@@ -111,6 +111,7 @@ const registerAgents = async (): Promise<void> => {
       await app.inject({
         method: 'POST',
         url: '/participants',
+        headers: operatorAuth(),
         payload: { kind: 'agent', displayName: ansName, ansName, trustTier: 'domain' },
       })
     ).json() as { id: string }

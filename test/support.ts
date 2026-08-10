@@ -9,6 +9,7 @@ import type { FastifyInstance } from 'fastify'
 import { forgetKeys } from '../src/auth.js'
 
 const KID = 'test-key'
+const OPERATOR = 'operator'
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const jwk = { ...publicKey.export({ format: 'jwk' }), kid: KID, alg: 'RS256', use: 'sig' }
@@ -34,6 +35,7 @@ export const startIssuer = async (audience = 'society'): Promise<string> => {
 
   process.env['OIDC_ISSUER'] = issuerUrl
   process.env['OIDC_AUDIENCE'] = audience
+  process.env['OPERATOR_SUBJECTS'] = OPERATOR
   forgetKeys()
   return issuerUrl
 }
@@ -63,6 +65,11 @@ export const mintToken = (subject: string, options: TokenOptions = {}): string =
 
 export type Actor = { participantId: string; token: string; auth: { authorization: string } }
 
+/** 운영자 자격. Directory 명부에 넣는 두 경로는 이것으로만 통한다 (4차 답변 A-1) */
+export const operatorAuth = (): { authorization: string } => ({
+  authorization: `Bearer ${mintToken(OPERATOR)}`,
+})
+
 /**
  * 참여자를 Directory에 등록하고 발급자 신원을 이어 붙인 뒤 토큰을 준다.
  * S-5a 이후로는 이 과정을 거치지 않은 사람은 아무 것도 하지 못한다.
@@ -72,6 +79,7 @@ export const makeActor = async (app: FastifyInstance, name: string): Promise<Act
     await app.inject({
       method: 'POST',
       url: '/participants',
+      headers: operatorAuth(),
       payload: { kind: 'person', displayName: name },
     })
   ).json() as { id: string }
@@ -80,6 +88,7 @@ export const makeActor = async (app: FastifyInstance, name: string): Promise<Act
   await app.inject({
     method: 'POST',
     url: '/identities',
+    headers: operatorAuth(),
     payload: { issuer: issuerUrl, subject, participantId: created.id },
   })
 
