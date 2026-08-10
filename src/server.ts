@@ -269,6 +269,7 @@ export const buildServer = (): FastifyInstance => {
 
     if (!isNonEmptyString(body['ansName'])) throw new DomainError('ansName이 없다', 400)
     if (!isNonEmptyString(body['utterance'])) throw new DomainError('utterance가 없다', 400)
+    const skill = isNonEmptyString(body['skill']) ? body['skill'] : undefined
 
     // 대리 경로에 넘기는 사용자 토큰이 곧 이 요청의 토큰이다
     const actor = await actorOf(request)
@@ -281,6 +282,7 @@ export const buildServer = (): FastifyInstance => {
           body['ansName'],
           body['utterance'],
           tokenOf(request),
+          skill,
         ),
       )
   })

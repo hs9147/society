@@ -4,6 +4,7 @@ import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import type { ConsultRequest } from '../src/gateway.js'
 import { migrate } from '../src/migrate.js'
+import { ADOPTION_WINDOW_MS, judgeConsults } from '../src/gateway.js'
 import { pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
 import { type Actor, makeActor, operatorAuth, startIssuer, stopIssuer } from './support.js'
@@ -13,7 +14,8 @@ import { type Actor, makeActor, operatorAuth, startIssuer, stopIssuer } from './
  * A2A 수신측을 세워 **society가 무엇을 보내는가**를 검증한다.
  * Task 왕복의 상대편 절반은 실제 상대가 서야 닫힌다.
  */
-type Received = { authorization: string | undefined; taskId: string; request: ConsultRequest }
+type Part = { kind: string; text?: string; data?: { skill?: string; input?: ConsultRequest } }
+type Received = { authorization: string | undefined; taskId: string; parts: Part[] }
 
 const app = buildServer()
 let alice: Actor
@@ -30,16 +32,31 @@ before(async () => {
       raw += chunk
     })
     request.on('end', () => {
+      // 카드 요청은 별도로 답한다 — agent id·version은 응답이 아니라 여기서 읽힌다
+      if (request.url?.endsWith('/agent-card.json')) {
+        response.setHeader('content-type', 'application/json')
+        response.end(
+          JSON.stringify({
+            name: 'STUB',
+            version: '2.1.0',
+            capabilities: {
+              extensions: [
+                { uri: 'https://cho-fam.web.app/ans/v1', params: { name: 'stub.chofam.ans' } },
+              ],
+            },
+          }),
+        )
+        return
+      }
+
       const call = JSON.parse(raw) as {
         id: string
-        params: { message: { taskId: string; parts: { data: ConsultRequest }[] } }
+        params: { message: { taskId: string; parts: Part[] } }
       }
-      const part = call.params.message.parts[0]
-      assert.ok(part)
       received.push({
         authorization: request.headers.authorization,
         taskId: call.params.message.taskId,
-        request: part.data,
+        parts: call.params.message.parts,
       })
 
       response.setHeader('content-type', 'application/json')
@@ -56,12 +73,19 @@ before(async () => {
         })
         return
       }
+      // 안전 게이트는 error가 아니라 completed Task로 온다 (5차 답변 Q5-1-5)
       if (mode === 'safety') {
         reply({
-          error: {
-            code: -32001,
-            message: 'safety',
-            data: { code: 'SAFETY_LIMITED', payload: '전문가와 이야기해 보시길 권합니다' },
+          result: {
+            id: call.params.message.taskId,
+            kind: 'task',
+            status: {
+              state: 'completed',
+              message: {
+                role: 'agent',
+                parts: [{ kind: 'text', text: '전문가와 이야기해 보시길 권합니다' }],
+              },
+            },
           },
         })
         return
@@ -72,8 +96,21 @@ before(async () => {
       reply({
         result: {
           id: call.params.message.taskId,
-          status: { state, message: { parts: [{ text: state === 'input-required' ? '예산 가정을 명확히 해 주십시오' : '정리하면 셋입니다' }] } },
-          agent: { id: 'ethos', version: '1.4.0' },
+          kind: 'task',
+          status: {
+            state,
+            message: {
+              parts: [
+                {
+                  kind: 'text',
+                  text:
+                    state === 'input-required'
+                      ? '예산 가정을 명확히 해 주십시오'
+                      : '정리하면 셋입니다',
+                },
+              ],
+            },
+          },
         },
       })
     })
@@ -130,6 +167,11 @@ const openChannelWith = async (actor: Actor): Promise<string> => {
   })
   return channelId
 }
+
+/** `text` 방언은 발화 문자열, `skill` 방언은 {skill, input}이 나간다 */
+const sentText = (item: Received | undefined): string | undefined => item?.parts[0]?.text
+const sentData = (item: Received | undefined): { skill?: string; input?: ConsultRequest } | undefined =>
+  item?.parts[0]?.data
 
 const consult = async (
   channelId: string,
@@ -195,12 +237,10 @@ test('mentor 요청에 참여자 식별자가 어떤 형태로도 없다', async
   const sent = received[0]
   assert.ok(sent)
 
-  // 실명도 가명도 없다. 비식별 경로는 참여자 참조를 아예 싣지 않는다
-  assert.equal(sent.request.participantPid, undefined)
-  assert.equal(sent.request.partyPid, undefined)
-  assert.deepEqual(Object.keys(sent.request).sort(), ['channelKind', 'utterance'])
+  // text 방언은 발화 하나만 나간다 — 식별자를 실을 자리가 원천적으로 없다
+  assert.deepEqual(sent.parts, [{ kind: 'text', text: '벽화 기법을 배우려면' }])
 
-  const wire = JSON.stringify(sent.request)
+  const wire = JSON.stringify(sent.parts)
   assert.ok(!wire.includes(alice.participantId))
   assert.ok(!wire.includes(pid('participant', alice.participantId)))
   assert.ok(!wire.includes(channelId))
@@ -229,6 +269,7 @@ test('mentor는 서비스 신원, ethos·afo는 사용자 대리로 부른다', 
   await consult(channelId, alice, {
     ansName: 'afo.chofam.ans',
     utterance: '질문',
+    skill: 'settlement-draft',
   })
   assert.equal(received[1]?.authorization, `Bearer ${alice.token}`)
 
@@ -240,19 +281,29 @@ test('mentor는 서비스 신원, ethos·afo는 사용자 대리로 부른다', 
   assert.equal(missing.statusCode, 401)
 })
 
-test('afo 요청도 가명으로만 나간다', async () => {
+test('afo는 {skill, input} 래퍼로 부르고 가명만 나간다', async () => {
   received.length = 0
   mode = 'completed'
   const channelId = await openChannelWith(alice)
 
-  await consult(channelId, alice, {
+  const started = await consult(channelId, alice, {
     ansName: 'afo.chofam.ans',
     utterance: '정산 배분을 봐 주세요',
+    skill: 'settlement-draft',
   })
+  assert.equal(started.statusCode, 201)
 
-  const sent = received[0]
-  assert.equal(sent?.request.participantPid, pid('participant', alice.participantId))
-  assert.ok(!JSON.stringify(sent?.request).includes(alice.participantId))
+  const data = sentData(received[0])
+  assert.equal(data?.skill, 'settlement-draft', 'skill이 호출 키 자리에 없다')
+  assert.equal(data?.input?.participantPid, pid('participant', alice.participantId))
+  assert.ok(!JSON.stringify(received[0]?.parts).includes(alice.participantId))
+
+  // skill을 지정하지 않으면 부르지 않는다 — 카드의 skill id가 호출 키다
+  const noSkill = await consult(channelId, alice, {
+    ansName: 'afo.chofam.ans',
+    utterance: '질문',
+  })
+  assert.equal(noSkill.statusCode, 400)
 })
 
 test('호명된 발화 하나만 전달된다 — 방의 다른 발화는 나가지 않는다 (D-16 ①)', async () => {
@@ -277,10 +328,10 @@ test('호명된 발화 하나만 전달된다 — 방의 다른 발화는 나가
     utterance: '벽화 기법을 배우려면',
   })
 
-  const wire = JSON.stringify(received[0]?.request)
+  const wire = JSON.stringify(received[0]?.parts)
   assert.ok(!wire.includes('김 대리'), '방의 다른 발화가 나갔다')
   assert.ok(!wire.includes(bob.participantId))
-  assert.equal(received[0]?.request.utterance, '벽화 기법을 배우려면')
+  assert.equal(sentText(received[0]), '벽화 기법을 배우려면')
 })
 
 test('자문을 발의한 사람만 이어받을 수 있다', async () => {
@@ -334,7 +385,8 @@ test('안전 게이트 종료는 failed로 삼켜지지 않고 원문이 채널�
     utterance: '질문',
   })
 
-  assert.equal(started.body['state'], 'safety-limited')
+  // 상대가 completed Task로 돌려주므로 society는 되읽지 않는다
+  assert.equal(started.body['state'], 'completed')
   assert.notEqual(started.body['state'], 'failed')
 
   const messages = (
@@ -344,32 +396,70 @@ test('안전 게이트 종료는 failed로 삼켜지지 않고 원문이 채널�
   assert.equal(posted?.body, '전문가와 이야기해 보시길 권합니다', '안내 원문이 그대로 닿지 않았다')
 })
 
-test('자문이 종단에 닿으면 society.agent.consult가 발행된다', async () => {
+test('C2~C4 자문은 즉시 발행되고 adopted가 null이다', async () => {
   mode = 'completed'
   const channelId = await openChannelWith(alice)
-  const before = await pool.query<{ count: string }>(
-    "select count(*) as count from outbox where type = 'society.agent.consult'",
-  )
+  await consult(channelId, alice, { ansName: 'ethos.chofam.ans', utterance: '질문' })
 
-  await consult(channelId, alice, {
+  // 파티 없는 채널은 판정 대상이 아니다
+  await pool.query("update channel set kind = 'C3' where id = $1", [channelId])
+  assert.ok((await judgeConsults()) > 0)
+
+  const { rows } = await pool.query<{ data: Record<string, unknown> }>(
+    "select data from outbox where type = 'society.agent.consult' order by id desc limit 1",
+  )
+  assert.equal(rows[0]?.data['adopted'], null)
+  assert.equal(rows[0]?.data['channelKind'], 'C3')
+  assert.equal(rows[0]?.data['agentId'], 'stub.chofam.ans', '카드에서 읽지 않았다')
+  assert.equal(rows[0]?.data['agentVersion'], '2.1.0')
+  assert.ok(rows[0]?.data['consultedAt'])
+})
+
+test('C1 자문은 72시간 창이 닫히기 전에는 발행되지 않는다', async () => {
+  mode = 'completed'
+  const party = (
+    await app.inject({ method: 'POST', url: '/parties', payload: { roles: ['도안'] } })
+  ).json() as { partyId: string; channelId: string }
+
+  await app.inject({
+    method: 'POST',
+    url: `/channels/${party.channelId}/members`,
+    headers: alice.auth,
+  })
+  const started = await consult(party.channelId, alice, {
     ansName: 'ethos.chofam.ans',
     utterance: '질문',
   })
+  assert.equal(started.statusCode, 201)
 
-  const { rows } = await pool.query<{ data: Record<string, unknown>; count: string }>(
-    "select data from outbox where type = 'society.agent.consult' order by id desc limit 1",
+  const before = await pool.query<{ count: string }>(
+    "select count(*) as count from outbox where type = 'society.agent.consult'",
   )
+  await judgeConsults()
   const after = await pool.query<{ count: string }>(
     "select count(*) as count from outbox where type = 'society.agent.consult'",
   )
-  assert.equal(Number(after.rows[0]?.count), Number(before.rows[0]?.count) + 1)
+  assert.equal(after.rows[0]?.count, before.rows[0]?.count, '미경과 봉투가 나갔다')
 
-  assert.deepEqual(rows[0]?.data, {
-    channelKind: 'C1',
-    agentId: 'ethos',
-    agentVersion: '1.4.0',
-    adopted: null,
+  // 창이 닫힌 시점으로 판정한다. 그 사이 전이가 있었으므로 adopted는 true다
+  await app.inject({
+    method: 'POST',
+    url: `/parties/${party.partyId}/transitions`,
+    headers: alice.auth,
+    payload: { to: 'Recruiting' },
   })
+  assert.ok((await judgeConsults(Date.now() + ADOPTION_WINDOW_MS + 1000)) > 0)
+
+  const { rows } = await pool.query<{ data: Record<string, unknown> }>(
+    `select data from outbox where type = 'society.agent.consult'
+       and subject = $1 order by id desc limit 1`,
+    [pid('party', party.partyId)],
+  )
+  assert.equal(rows[0]?.data['adopted'], true)
+  assert.equal(rows[0]?.data['channelKind'], 'C1')
+
+  // 두 번 발행하지 않는다
+  assert.equal(await judgeConsults(Date.now() + ADOPTION_WINDOW_MS + 1000), 0)
 })
 
 test('채널 구성원이 아니면 자문을 열 수 없고, Directory에 없는 에이전트는 부르지 못한다', async () => {

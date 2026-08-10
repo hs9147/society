@@ -25,12 +25,25 @@ export type ConsultState = 'working' | 'input-required' | 'completed' | 'failed'
  * mentor행이 서비스 신원인 이유는 사용자 토큰을 넘기면 mentor가 사용자를
  * 식별하게 되어 무프로파일링 경계가 깨지기 때문이다(결정서 §9.4-3).
  */
-type Route = { identity: 'service' | 'delegated'; deidentify: boolean }
+type Route = {
+  identity: 'service' | 'delegated'
+  deidentify: boolean
+  /**
+   * 봉투 방언. **"하나의 봉투"는 없다** — 규격이 메시지 본문 형태를 정하지
+   * 않고 각 카드가 선언하므로 상대마다 다르다(5차 답변 Q5-1).
+   *
+   * `text`  발화 텍스트 하나만 보낸다. 구조화 페이로드를 받는 자리가 없다
+   * `skill` `{ skill, input }` 래퍼를 data part에 싣는다
+   */
+  wire: 'text' | 'skill'
+}
 
 const ROUTES: Record<string, Route> = {
-  'mentor.chofam.ans': { identity: 'service', deidentify: true },
-  'ethos.chofam.ans': { identity: 'delegated', deidentify: false },
-  'afo.chofam.ans': { identity: 'delegated', deidentify: false },
+  // mentor 방언은 M-5의 카드로 확인된다. 자문 질의라 text로 두었다
+  'mentor.chofam.ans': { identity: 'service', deidentify: true, wire: 'text' },
+  // ethos는 parts[].kind가 z.literal('text')다 — data를 보내면 -32600이다
+  'ethos.chofam.ans': { identity: 'delegated', deidentify: false, wire: 'text' },
+  'afo.chofam.ans': { identity: 'delegated', deidentify: false, wire: 'skill' },
 }
 
 /**
@@ -49,6 +62,16 @@ export type ConsultRequest = {
   /** 비식별 경로에는 아예 없다. 나머지 경로도 가명이며 실명은 어디에도 없다 */
   participantPid?: string
   partyPid?: string
+  /** `skill` 방언에서만. 카드의 skill id가 호출 키다 */
+  skill?: string
+}
+
+/** 방언에 맞는 A2A part를 만든다. `text`는 발화만 나가므로 식별자가 원천적으로 없다 */
+const toParts = (route: Route, request: ConsultRequest): unknown[] => {
+  if (route.wire === 'text') return [{ kind: 'text', text: request.utterance }]
+
+  const { skill, utterance, ...context } = request
+  return [{ kind: 'data', data: { skill, input: { utterance, ...context } } }]
 }
 
 export type ConsultResult = {
@@ -121,9 +144,15 @@ export const buildRequest = (
   facts: ChannelFacts,
   initiatorRef: string,
   utterance: string,
+  skill?: string,
 ): ConsultRequest => {
   // 호명된 발화 하나만 싣는다 (D-16 ①)
   const request: ConsultRequest = { utterance, channelKind: facts.kind }
+
+  if (route.wire === 'skill') {
+    if (!skill) throw new DomainError('이 에이전트는 skill을 지정해야 부른다', 400)
+    request.skill = skill
+  }
 
   // 비식별 경로에는 참여자·파티 참조를 어떤 형태로도 넣지 않는다
   if (route.deidentify) return request
@@ -136,8 +165,6 @@ export const buildRequest = (
 type TaskResponse = {
   state: ConsultState
   text: string | null
-  agentId: string | null
-  agentVersion: string | null
   privateDetail?: string
 }
 
@@ -146,52 +173,80 @@ const readTask = (body: {
   result?: {
     id?: string
     status?: { state?: string; message?: { parts?: { text?: string }[] } }
-    agent?: { id?: string; version?: string }
+    artifacts?: { parts?: { text?: string; data?: unknown }[] }[]
   }
-  error?: { code?: number; message?: string; data?: { code?: string; payload?: string } }
+  error?: { code?: number; message?: string; data?: { code?: string } }
 }): TaskResponse => {
   if (body.error) {
-    const code = body.error.data?.code
-
-    // 안전 게이트 종료는 오류가 아니라 내용이 반드시 닿아야 하는 종료다.
-    // failed로 삼키면 위기 상황의 사용자에게 "요청이 실패했습니다"만 남는다
-    if (code === 'SAFETY_LIMITED') {
-      return {
-        state: 'safety-limited',
-        text: body.error.data?.payload ?? body.error.message ?? null,
-        agentId: null,
-        agentVersion: null,
-      }
-    }
-
-    // 잔액 부족은 개인의 재무 상태다. 채널이 아니라 발의자에게만 간다
-    if (code === 'INSUFFICIENT_CREDITS') {
+    // 잔액 부족은 개인의 재무 상태다. 채널이 아니라 발의자에게만 간다.
+    // 상대는 message에 안전한 문장만 싣고 잔액 같은 detail은 의도적으로 넣지 않는다
+    if (body.error.data?.code === 'INSUFFICIENT_CREDITS') {
       return {
         state: 'failed',
         text: null,
-        agentId: null,
-        agentVersion: null,
         privateDetail: body.error.message ?? '크레딧이 부족하다',
       }
     }
-
-    return { state: 'failed', text: body.error.message ?? null, agentId: null, agentVersion: null }
+    return { state: 'failed', text: body.error.message ?? null }
   }
 
+  // 안전 게이트 종료는 `error`로 오지 않는다 — 상대가 그것을 잡아 `completed`
+  // Task의 status.message에 안내 원문을 실어 돌려준다(5차 답변 Q5-1-5).
+  // 종전의 error → safety-limited 되읽기는 아무것도 오지 않는 경로였다.
   const status = body.result?.status
   const state = (status?.state ?? 'failed') as ConsultState
-  return {
-    state,
-    text: status?.message?.parts?.map((part) => part.text ?? '').join('') || null,
-    agentId: body.result?.agent?.id ?? null,
-    agentVersion: body.result?.agent?.version ?? null,
-  }
+
+  // 본문은 status.message에 오거나(ethos) artifacts에 온다(afo)
+  const fromStatus = status?.message?.parts?.map((part) => part.text ?? '').join('') || null
+  const fromArtifacts =
+    body.result?.artifacts
+      ?.flatMap((artifact) => artifact.parts ?? [])
+      .map((part) => part.text ?? (part.data ? JSON.stringify(part.data) : ''))
+      .join('') || null
+
+  return { state, text: fromStatus ?? fromArtifacts }
 }
+
+/**
+ * `agent.id`·`version`은 **응답에 없다 — 양쪽 다.** 카드에서 읽는다(5차 답변 Q5-1-3).
+ * 표시는 slime이 하므로 society는 값을 옮겨 담기만 한다(I-1).
+ */
+type Card = { id: string | null; version: string | null }
+const cards = new Map<string, Card>()
+
+const readCard = async (endpoint: string): Promise<Card> => {
+  const cached = cards.get(endpoint)
+  if (cached) return cached
+
+  const url = new URL('/.well-known/agent-card.json', endpoint).toString()
+  const card = await fetch(url)
+    .then(async (response) => {
+      if (!response.ok) return { id: null, version: null }
+      const body = (await response.json()) as {
+        name?: string
+        version?: string
+        capabilities?: { extensions?: { uri?: string; params?: { name?: string } }[] }
+      }
+      // ANS 확장이 실린 이름이 곧 식별자다. 없으면 카드 이름으로 떨어진다
+      const ans = body.capabilities?.extensions?.find((extension) =>
+        extension.uri?.includes('/ans/'),
+      )
+      return { id: ans?.params?.name ?? body.name ?? null, version: body.version ?? null }
+    })
+    .catch(() => ({ id: null, version: null }))
+
+  cards.set(endpoint, card)
+  return card
+}
+
+/** 발급자를 바꿔 가며 도는 테스트를 위해 비운다 */
+export const forgetCards = (): void => cards.clear()
 
 const call = async (
   endpoint: string,
   credential: string,
   taskId: string,
+  route: Route,
   request: ConsultRequest,
 ): Promise<TaskResponse> => {
   const envelope = JSON.stringify({
@@ -204,7 +259,7 @@ const call = async (
           messageId: randomUUID(),
           // 재시도해도 같은 값이다 — 상대가 같은 세션을 돌려준다
           taskId,
-          parts: [{ kind: 'data', data: request }],
+          parts: toParts(route, request),
         },
       },
   })
@@ -256,35 +311,17 @@ const finish = async (
   consultId: string,
   channelId: string,
   agentParticipantId: string,
-  facts: ChannelFacts,
+  card: Card,
   task: TaskResponse,
 ): Promise<string | null> => {
   await client.query(
     'update consult set state = $2, agent_id = $3, agent_version = $4, updated_at = now() where id = $1',
-    [consultId, task.state, task.agentId, task.agentVersion],
+    [consultId, task.state, card.id, card.version],
   )
 
-  const messageId = task.text
-    ? await postAgentMessage(client, channelId, agentParticipantId, task.text)
-    : null
-
-  // 종단 상태에 도달하면 지표 이벤트를 낸다. adopted는 자문 이후 전이가
-  // 진행됐는지의 불리언이며 판정 시점이 오기 전에는 null이다
-  if (task.state !== 'working' && task.state !== 'input-required') {
-    await enqueue(
-      client,
-      'society.agent.consult',
-      facts.partyId ? pid('party', facts.partyId) : null,
-      {
-        channelKind: facts.kind,
-        agentId: task.agentId,
-        agentVersion: task.agentVersion,
-        adopted: null,
-      },
-    )
-  }
-
-  return messageId
+  // 지표 이벤트는 여기서 내지 않는다. C1은 72시간 판정을 기다리고 C2~C4는
+  // 판정 대상이 아니다 — 둘 다 judgeConsults가 낸다 (5차 답변 Q5-3)
+  return task.text ? postAgentMessage(client, channelId, agentParticipantId, task.text) : null
 }
 
 export const startConsult = async (
@@ -293,6 +330,7 @@ export const startConsult = async (
   ansName: string,
   utterance: string,
   userToken?: string,
+  skill?: string,
 ): Promise<ConsultResult> => {
   const route = routeFor(ansName)
   const endpoint = resolveEndpoint(ansName)
@@ -305,18 +343,19 @@ export const startConsult = async (
 
     const consultId = randomUUID()
     const taskId = randomUUID()
-    const request = buildRequest(route, facts, initiatorRef, utterance)
+    const request = buildRequest(route, facts, initiatorRef, utterance, skill)
 
     await client.query(
-      `insert into consult (id, channel_id, initiator_ref, agent_ans_name, task_id, state)
-       values ($1, $2, $3, $4, $5, 'working')`,
-      [consultId, channelId, initiatorRef, ansName, taskId],
+      `insert into consult (id, channel_id, initiator_ref, agent_ans_name, task_id, state, skill)
+       values ($1, $2, $3, $4, $5, 'working', $6)`,
+      [consultId, channelId, initiatorRef, ansName, taskId, skill ?? null],
     )
     await logExchange(client, consultId, 'request', request)
     return { consultId, taskId, facts, request, agentParticipantId }
   })
 
-  const task = await call(endpoint, credential, prepared.taskId, prepared.request)
+  const task = await call(endpoint, credential, prepared.taskId, route, prepared.request)
+  const card = await readCard(endpoint)
 
   return transaction(async (client) => {
     await logExchange(client, prepared.consultId, 'response', task)
@@ -325,7 +364,7 @@ export const startConsult = async (
       prepared.consultId,
       channelId,
       prepared.agentParticipantId,
-      prepared.facts,
+      card,
       task,
     )
     return {
@@ -357,8 +396,9 @@ export const continueConsult = async (
       agent_ans_name: string
       task_id: string
       state: ConsultState
+      skill: string | null
     }>(
-      'select channel_id, initiator_ref, agent_ans_name, task_id, state from consult where id = $1',
+      'select channel_id, initiator_ref, agent_ans_name, task_id, state, skill from consult where id = $1',
       [consultId],
     )
     const consult = rows[0]
@@ -373,18 +413,21 @@ export const continueConsult = async (
     const facts = await channelFacts(client, consult.channel_id)
     const route = routeFor(consult.agent_ans_name)
     const agentParticipantId = await requireAgent(client, consult.agent_ans_name)
-    const request = buildRequest(route, facts, participantRef, answer)
+    const request = buildRequest(route, facts, participantRef, answer, consult.skill ?? undefined)
     await logExchange(client, consultId, 'request', request)
 
     return { consult, facts, route, request, agentParticipantId }
   })
 
+  const endpoint = resolveEndpoint(loaded.consult.agent_ans_name)
   const task = await call(
-    resolveEndpoint(loaded.consult.agent_ans_name),
+    endpoint,
     credentialFor(loaded.route, userToken),
     loaded.consult.task_id,
+    loaded.route,
     loaded.request,
   )
+  const card = await readCard(endpoint)
 
   return transaction(async (client) => {
     await logExchange(client, consultId, 'response', task)
@@ -393,7 +436,7 @@ export const continueConsult = async (
       consultId,
       loaded.consult.channel_id,
       loaded.agentParticipantId,
-      loaded.facts,
+      card,
       task,
     )
     return {
@@ -417,4 +460,73 @@ export const listExchanges = async (consultId: string): Promise<ExchangeRecord[]
     consultId,
   ])
   return rows
+}
+
+/**
+ * `society.agent.consult`의 판정과 발행 (5차 답변 Q5-3, terra 3차 답변 R3-6·R3-1).
+ *
+ * **C1은 자문 후 72시간 창 안에 전이가 있었는지 판정한 뒤 1회 발행한다.**
+ * 봉투 `time`은 판정 시점이고 자문 시각은 `data.consultedAt`에 싣는다 —
+ * UUID v7 정합과 이용률 시간축을 함께 지키는 배선이다.
+ *
+ * **C2~C4는 판정 대상이 아니다.** 즉시 발행하고 `adopted`는 `null`이다.
+ * 따라서 `null`의 뜻은 **"대상 밖" 하나뿐**이며 "시간 창 미경과"라는 상태는
+ * 존재하지 않는다 — 발행이 판정 후라면 미경과 봉투는 나갈 수 없다.
+ */
+export const ADOPTION_WINDOW_MS = 72 * 60 * 60 * 1000
+
+export const judgeConsults = async (now = Date.now()): Promise<number> => {
+  const { rows } = await pool.query<{
+    id: string
+    created_at: Date
+    agent_id: string | null
+    agent_version: string | null
+    kind: ChannelKind
+    party_id: string | null
+  }>(
+    `select c.id, c.created_at, c.agent_id, c.agent_version, ch.kind, ch.party_id
+       from consult c join channel ch on ch.id = c.channel_id
+      where c.emitted_at is null
+        and c.state in ('completed', 'failed', 'safety-limited')
+      order by c.created_at`,
+  )
+
+  let emitted = 0
+  for (const row of rows) {
+    const consultedAt = row.created_at.getTime()
+    const isJudged = row.kind === 'C1'
+
+    // 창이 아직 안 닫혔으면 다음 주기로 미룬다 — 미경과 봉투는 내보내지 않는다
+    if (isJudged && now - consultedAt < ADOPTION_WINDOW_MS) continue
+
+    let adopted: boolean | null = null
+    if (isJudged) {
+      const { rowCount } = await pool.query(
+        `select 1 from transition_event
+          where party_id = $1 and occurred_at > $2 and occurred_at <= $3
+          limit 1`,
+        [row.party_id, row.created_at, new Date(consultedAt + ADOPTION_WINDOW_MS)],
+      )
+      adopted = (rowCount ?? 0) > 0
+    }
+
+    await transaction(async (client) => {
+      await enqueue(
+        client,
+        'society.agent.consult',
+        row.party_id ? pid('party', row.party_id) : null,
+        {
+          channelKind: row.kind,
+          agentId: row.agent_id,
+          agentVersion: row.agent_version,
+          adopted,
+          consultedAt: row.created_at.toISOString(),
+        },
+      )
+      await client.query('update consult set emitted_at = now() where id = $1', [row.id])
+    })
+    emitted += 1
+  }
+
+  return emitted
 }

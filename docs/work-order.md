@@ -27,6 +27,8 @@
 | S-10 | Contract Registry · Reputation | M3 | S-3, **D-8 집계식** | M3 |
 | S-11 | F5b 환류 수신·게시 + **A2A 인바운드** | M4 | **S-2**, S-4, terra T-M3 | M4 |
 
+`society.agent.consult`는 **판정 후** 발행한다(5차 답변 Q5-3). C1은 자문 후 **72시간 창** 안에 전이가 있었는지 판정해 `adopted`를 `true`/`false`로 채워 1회 내보내고, 봉투 `time`은 판정 시점·자문 시각은 `data.consultedAt`이다. C2~C4는 판정 대상이 아니라 즉시 발행하며 `adopted`는 `null`이다 — **따라서 `null`의 뜻은 "대상 밖" 하나뿐이고 "창 미경과"라는 상태는 존재하지 않는다.**
+
 ---
 
 ## 1. M1 — 메시징 코어 + 파티 채널
@@ -186,6 +188,17 @@ Draft → Cancelled (철회)   Recruiting → Cancelled (기한 만료)
 | ethos | **사용자 대리** — Dex 발급 토큰. 클레임은 **`iss`·`sub`·`aud`·`exp`만**(최초 로그인 시 `email` 예외) | 불필요 |
 
 **A2A는 비식별을 대신해 주지 않는다** — 페이로드 내용에 관여하지 않는 프로토콜이다. mentor행 요청의 비식별 변환은 Gateway의 책임이며, **자유 텍스트에 식별 정보가 섞여 들어오는 경우도 society 책임이다.**
+
+**봉투는 상대마다 다르다**(5차 답변 Q5-1). 규격이 메시지 본문 형태를 정하지 않고 각 카드가 선언하므로 "하나의 봉투"는 없다.
+
+| 방언 | 상대 | 형태 |
+|---|---|---|
+| `text` | ethos · mentor | `parts: [{ kind: 'text', text }]` — **구조화 페이로드를 받는 자리가 없다.** 발화 텍스트가 전부이므로 식별자를 실을 자리가 원천적으로 없다 |
+| `skill` | afo | `parts: [{ kind: 'data', data: { skill, input } }]` — **카드의 skill id가 호출 키다** |
+
+- **`agent.id`·`version`은 응답에 없다 — 양쪽 다.** 카드(`/.well-known/agent-card.json`)에서 읽는다
+- **안전 게이트 종료는 `error`로 오지 않는다.** 상대가 잡아 **`completed` Task의 `status.message`에 안내 원문을 실어** 돌려준다 — society가 되읽을 것이 없다
+- 실패도 상대마다 다르다 — ethos는 JSON-RPC `error` + `error.data.code`, afo는 `result`의 `state: "failed"`다
 
 **D-16은 ①로 확정됐다**(3차 답변 Q3-6) — 에이전트는 **호명된 발화만** 본다. 전달 단위는 멘션된 **그 발화 하나**이고 필요한 맥락은 호명한 사람이 발화에 담는다. "초대 후 스레드 전체"는 ①의 결정 근거(넘어간 발화는 회수 불가)를 도로 잃는 중간 형태라 배제한다. **C2에도 같다** — A 파티의 에이전트는 B 파티의 발화를 멘션 없이 보지 못한다. **남은 것은 mentor 합의이며 제안문은 society가 들고 간다.**
 
