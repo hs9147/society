@@ -151,6 +151,23 @@ export const drainOutbox = async (endpoint: string, limit = 50): Promise<DrainRe
   return result
 }
 
+/**
+ * 거부된 행을 다시 보낼 수 있게 되돌린다. **`id`를 바꾸지 않는다.**
+ *
+ * 거부는 대부분 발신 측 버그(`FIELD_NOT_ALLOWED`·`PID_FORMAT`)이므로 원인을
+ * 고친 뒤 같은 행을 재생하는 것이 정상 경로다. terra의 거부는 저장 전에
+ * 일어나 거부된 `id`가 terra에 들어간 적이 없으므로 중복이 생기지 않는다.
+ *
+ * **M1에서는 자동으로 부르지 않는다** — 사람이 원인을 확인한 뒤 실행한다.
+ */
+export const replayRejected = async (id: string): Promise<boolean> => {
+  const { rowCount } = await pool.query(
+    "update outbox set status = 'pending', last_error = null where id = $1 and status = 'rejected'",
+    [id],
+  )
+  return rowCount === 1
+}
+
 const defer = async (id: string, reason: string): Promise<void> => {
   await pool.query('update outbox set attempts = attempts + 1, last_error = $2 where id = $1', [
     id,
