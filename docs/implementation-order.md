@@ -23,7 +23,7 @@
 |---|---|
 | 착수 조건 | S-6 Directory 완료(됨) · 상대 카드 — **ethos는 지금, mentor는 M-5 후** |
 | 경로 | Directory의 고정 목록(`AGENT_ENDPOINTS`)으로 endpoint 해석 → JSON-RPC `message/send`. **1차는 ANS를 런타임 경로로 쓰지 않는다**(설계 §11.4) |
-| 신원 | **D-11 확정대로 사용자 대리다** — 서비스 신원이 아니다. afo 서버가 검증하는 Bearer가 이것이다 |
+| 신원 | **ethos·afo행은 사용자 대리(D-11), mentor행은 서비스 신원** — 사용자 토큰이 mentor에 넘어가면 무프로파일링이 깨진다(확정 결정서 §9.4-3). 첫 판이 ethos·afo 서술만 적은 것은 초안 실수였다([5차 답변 Q5-5](work-order-answer-5.md)) |
 
 ### 완료 기준 — 교체된 기준을 쓴다
 
