@@ -1,3 +1,4 @@
+import { config } from './config.js'
 import type { PoolClient } from 'pg'
 import { pool } from './db.js'
 import { uuidv7 } from './uuidv7.js'
@@ -105,7 +106,11 @@ export const drainOutbox = async (endpoint: string, limit = 50): Promise<DrainRe
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          // T-2 ③ 발신자 인증 — 공유 비밀 Bearer. 없으면 terra가 전부 거부한다
+          ...(config.terraToken ? { authorization: `Bearer ${config.terraToken}` } : {}),
+        },
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: row.id,

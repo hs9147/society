@@ -13,7 +13,8 @@
  * 상대가 서 있지 않으면 그 항목만 실패로 적고 나머지를 계속한다. 무엇이
  * 닫혔고 무엇이 남았는지가 결과다.
  */
-import { createSign, generateKeyPairSync } from 'node:crypto'
+import { createPrivateKey, createPublicKey, createSign, generateKeyPairSync } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { type Server, createServer } from 'node:http'
 import { config } from '../config.js'
 import { pool } from '../db.js'
@@ -22,25 +23,43 @@ import { drainOutbox } from '../outbox.js'
 import { buildServer } from '../server.js'
 
 const KID = 'rehearsal'
-const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+// 상대(afo)가 정적 JWKS로 검증하므로, 상대 기동 시점에 공개키가 있어야 한다.
+// REHEARSAL_KEY_FILE(PEM)로 실행자가 같은 키를 양쪽에 나눠 준다 — 키는 여전히
+// 실행할 때 만들고 커밋하지 않는다(IR-R3). 없으면 종전대로 즉석 생성한다.
+const keyFile = process.env['REHEARSAL_KEY_FILE']
+const { privateKey, publicKey } = keyFile
+  ? (() => {
+      const priv = createPrivateKey(readFileSync(keyFile))
+      return { privateKey: priv, publicKey: createPublicKey(priv) }
+    })()
+  : generateKeyPairSync('rsa', { modulusLength: 2048 })
 const jwk = { ...publicKey.export({ format: 'jwk' }), kid: KID, alg: 'RS256', use: 'sig' }
 
 const b64 = (value: object | Buffer): string =>
   (Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value))).toString('base64url')
 
 const startIssuer = async (): Promise<{ url: string; server: Server }> => {
+  let url = ''
   const server = createServer((request, response) => {
-    if (request.url !== '/keys') {
-      response.statusCode = 404
-      response.end()
+    response.setHeader('content-type', 'application/json')
+    if (request.url === '/keys') {
+      response.end(JSON.stringify({ keys: [jwk] }))
       return
     }
-    response.setHeader('content-type', 'application/json')
-    response.end(JSON.stringify({ keys: [jwk] }))
+    // ethos 검증기는 디스커버리로 jwks_uri를 찾는다 — /keys만 서빙하면 UPSTREAM_UNAVAILABLE이 난다
+    if (request.url === '/.well-known/openid-configuration') {
+      response.end(JSON.stringify({ issuer: url, jwks_uri: `${url}/keys` }))
+      return
+    }
+    response.statusCode = 404
+    response.end()
   })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  // 상대들은 기동 시점에 발급자 주소를 알아야 한다. 포트를 고정하면 상대를 먼저
+  // 세울 수 있다 — 기본값 0(임의)은 종전 동작 그대로다
+  const fixedPort = Number(process.env['REHEARSAL_ISSUER_PORT'] ?? 0)
+  await new Promise<void>((resolve) => server.listen(fixedPort, '127.0.0.1', resolve))
   const address = server.address()
-  const url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
+  url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
   return { url, server }
 }
 
@@ -98,7 +117,7 @@ const person = (await json('POST', '/participants', {
   payload: { kind: 'person', displayName: '리허설 참여자' },
 })).body['id'] as string
 
-const subject = `rehearsal-${person}`
+const subject = process.env['REHEARSAL_SUBJECT'] ?? `rehearsal-${person}`
 await json('POST', '/identities', {
   token: operatorToken,
   payload: { issuer: issuer.url, subject, participantId: person },
@@ -123,10 +142,33 @@ const party = (await json('POST', '/parties', { payload: { roles: ['리허설'] 
 const channelId = party['channelId'] as string
 await json('POST', `/channels/${channelId}/members`, { token })
 
+// 방언이 셋이다(5차 답변 Q5-1 + 보론). skill을 요구하는 상대에는 카드의 skill id를,
+// 구조화 입력을 요구하는 skill에는 최소 유효 입력을 싣는다
+const CONSULT_SHAPES: Record<string, { skill?: string; input?: Record<string, unknown> }> = {
+  'mentor.chofam.ans': { skill: 'knowledge-query' },
+  'ethos.chofam.ans': {},
+  'afo.chofam.ans': {
+    skill: 'settlement-draft',
+    input: {
+      partyPid: 'REHEARSALREHEARSALREHEARSAL',
+      policyRef: { policyId: 'rehearsal-policy', version: 1 },
+      policy: {
+        currency: 'KRW',
+        steps: [{ key: 'contribution', kind: 'remainder', split: [{ beneficiary: 'p-one', weight: 1 }] }],
+      },
+      totalInflow: '1000000',
+      asOf: new Date().toISOString(),
+      roleLabels: { 'p-one': '리허설' },
+      evidenceRequired: [],
+    },
+  },
+}
+
 for (const ansName of agents) {
+  const shape = CONSULT_SHAPES[ansName] ?? {}
   const consult = await json('POST', `/channels/${channelId}/consults`, {
     token,
-    payload: { ansName, utterance: '리허설 왕복입니다' },
+    payload: { ansName, utterance: '리허설 왕복입니다', ...shape },
   })
   const state = consult.body['state']
   record(
@@ -137,6 +179,14 @@ for (const ansName of agents) {
 }
 
 // ── ② Outbox → terra ─────────────────────────────────────────────────────
+// 발신할 이벤트를 만든다 — Draft→Recruiting은 M1 무판정 전이이고
+// society.party.transition이 M1 발신 2종의 하나다. 전이 없이 drain하면
+// 보낼 것이 없어 ②가 항상 실패한다
+await json('POST', `/parties/${party['partyId'] as string}/transitions`, {
+  token,
+  payload: { to: 'Recruiting' },
+})
+
 const pending = await pool.query<{ count: string }>(
   "select count(*) as count from outbox where status = 'pending'",
 )

@@ -40,6 +40,10 @@ export const config = {
   get terraEndpoint(): string | undefined {
     return process.env['TERRA_ENDPOINT']
   },
+  /** terra Ingest 공유 비밀 (T-2 ③). 주관자가 발급한다 */
+  get terraToken(): string | undefined {
+    return process.env['TERRA_INGEST_TOKEN']
+  },
   get pollIntervalMs(): number {
     return Number(process.env['JOB_POLL_INTERVAL_MS'] ?? 1000)
   },
