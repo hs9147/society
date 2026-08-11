@@ -42,6 +42,11 @@ export const createParty = async (
 ): Promise<{ partyId: string; channelId: string }> =>
   transaction(async (client) => {
     if (roleKeys.length === 0) throw new DomainError('역할이 최소 1개 필요하다', 400)
+    // 솔로 파티를 찾는 유일한 단서라 예약한다 — 다인 파티가 같은 이름을 쓰면
+    // "이 사람의 솔로 파티"가 둘이 되어 부담 파티 기본값이 정해지지 않는다 (G-8)
+    if (roleKeys.includes(SOLO_ROLE_KEY)) {
+      throw new DomainError(`'${SOLO_ROLE_KEY}'는 예약된 역할 이름이다`, 400)
+    }
 
     const partyId = randomUUID()
     await client.query("insert into party (id, state) values ($1, 'Draft')", [partyId])

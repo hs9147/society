@@ -647,3 +647,84 @@ test('채널 구성원이 아니면 자문을 열 수 없고, Directory에 없�
   })
   assert.equal(unknown.statusCode, 400, '호출 정책이 없는 이름은 거부해야 한다')
 })
+
+/** 그 사람의 솔로 파티 (G-7) */
+const soloPartyOf = async (actor: Actor): Promise<string> => {
+  const { rows } = await pool.query<{ party_id: string }>(
+    "select party_id from party_role where filled_by = $1 and role_key = 'solo'",
+    [actor.participantId],
+  )
+  return rows[0]?.party_id as string
+}
+
+test('G-8 — 파티가 없는 채널은 발의자의 솔로 파티가 낸다', async () => {
+  mode = 'completed'
+  const channelId = await openChannelWith(alice)
+
+  const started = await consult(channelId, alice, {
+    ansName: 'ethos.chofam.ans',
+    utterance: '질문',
+  })
+  assert.equal(started.statusCode, 201)
+  assert.equal(started.body['bearingPartyId'], await soloPartyOf(alice))
+})
+
+test('G-8 — 파티 채널은 그 파티가 내고, 다른 파티를 지정하면 거부한다', async () => {
+  mode = 'completed'
+  const partyId = (
+    await app.inject({ method: 'POST', url: '/parties', payload: { roles: ['기획'] } })
+  ).json().partyId as string
+  await app.inject({
+    method: 'POST',
+    url: `/parties/${partyId}/transitions`,
+    headers: alice.auth,
+    payload: { to: 'Recruiting' },
+  })
+  await app.inject({
+    method: 'PUT',
+    url: `/parties/${partyId}/roles/기획`,
+    headers: alice.auth,
+    payload: { filledBy: alice.participantId },
+  })
+  const { rows } = await pool.query<{ id: string }>(
+    'select id from channel where party_id = $1',
+    [partyId],
+  )
+  const channelId = rows[0]?.id as string
+
+  const started = await consult(channelId, alice, {
+    ansName: 'ethos.chofam.ans',
+    utterance: '질문',
+  })
+  assert.equal(started.statusCode, 201)
+  assert.equal(started.body['bearingPartyId'], partyId, '채널의 파티가 내야 한다')
+
+  // 파티 채널에서 다른 파티를 지정하는 것은 받지 않는다
+  const wrong = await consult(channelId, alice, {
+    ansName: 'ethos.chofam.ans',
+    utterance: '다른 질문',
+    bearingPartyId: await soloPartyOf(alice),
+  })
+  assert.equal(wrong.statusCode, 400)
+})
+
+test('G-8 — 남의 파티를 지정하면 거부한다', async () => {
+  mode = 'completed'
+  const channelId = await openChannelWith(alice)
+
+  const denied = await consult(channelId, alice, {
+    ansName: 'ethos.chofam.ans',
+    utterance: '질문',
+    bearingPartyId: await soloPartyOf(bob),
+  })
+  assert.equal(denied.statusCode, 403, '역할 보유자가 아니면 그 파티에 물릴 수 없다')
+})
+
+test("G-8 — 'solo'는 예약된 역할 이름이라 다인 파티가 쓸 수 없다", async () => {
+  const rejected = await app.inject({
+    method: 'POST',
+    url: '/parties',
+    payload: { roles: ['solo'] },
+  })
+  assert.equal(rejected.statusCode, 400, '예약을 풀면 솔로 파티가 유일하지 않게 된다')
+})
