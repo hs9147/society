@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { ALLOWED_TRANSITIONS, type PartyState } from '../src/party.js'
 import { EVENT_TYPES, M1_EMITTED } from '../src/outbox.js'
 import { buildTransitionIntents } from '../src/ui-intent.js'
+import { uuidv5 } from '../src/uuidv5.js'
 import { uuidv7 } from '../src/uuidv7.js'
 
 const STATES: PartyState[] = [
@@ -28,6 +29,20 @@ test('UUID v7의 사전순 정렬이 생성 순서와 일치한다', () => {
   assert.deepEqual(ids, [...ids].sort(), '같은 밀리초 안에서 순서가 뒤집혔다')
   assert.equal(new Set(ids).size, ids.length)
   for (const id of ids) assert.equal(id[14], '7')
+})
+
+test('UUID v5가 규격의 시험값과 같다 — 멱등 키는 재현되어야 한다', () => {
+  // RFC 9562 부록 — DNS 이름공간의 www.example.com. 우리 구현이 표준과 같은
+  // 값을 내야 상대가 본 키를 우리가 다시 만들어 낼 수 있다
+  assert.equal(
+    uuidv5('www.example.com', '6ba7b810-9dad-11d1-80b4-00c04fd430c8'),
+    '2ed6657d-e927-568b-95e1-2665a8aea6a2',
+  )
+
+  const key = uuidv5('c1:alice:hash:12345')
+  assert.equal(uuidv5('c1:alice:hash:12345'), key, '같은 이름이 다른 키를 냈다')
+  assert.notEqual(uuidv5('c1:alice:hash:12346'), key, '창이 바뀌었는데 키가 같다')
+  assert.equal(key[14], '5')
 })
 
 test('상태 전이표가 아키텍처 §4를 덮는다', () => {

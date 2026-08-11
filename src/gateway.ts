@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { config } from './config.js'
 import { pool, transaction } from './db.js'
@@ -7,6 +7,7 @@ import { DomainError } from './errors.js'
 import type { ChannelKind } from './messaging.js'
 import { enqueue } from './outbox.js'
 import { pid } from './pseudonym.js'
+import { uuidv5 } from './uuidv5.js'
 
 /**
  * S-7 Agent Gateway — C3 자문의 A2A 클라이언트.
@@ -95,6 +96,35 @@ const toParts = (route: Route, request: ConsultRequest): unknown[] => {
 
   const { skill, utterance, input, ...context } = request
   return [{ kind: 'data', data: { skill, input: input ?? { utterance, ...context } } }]
+}
+
+/**
+ * 재시도 창. **이 안에서 같은 방·같은 사람·같은 발화면 재시도로 본다** (G1).
+ *
+ * 창이 없으면 안 되는 이유: ethos의 멱등 키는 **만료가 없다**(차감 행의 수명
+ * 전체). 창 없이 키를 뽑으면 한 달 뒤 같은 고민을 다시 꺼내는 것이 영구히
+ * 옛 세션으로 돌아간다 — 그것은 재시도가 아니라 새 자문이다.
+ *
+ * 10분은 **실측이 아니라 첫 값이다**(6차 답변 Q6-1). 관측 후 조정한다.
+ */
+export const IDEMPOTENCY_WINDOW_MS = 10 * 60 * 1000
+
+/**
+ * 멱등 키 (G1) — 규격 v1.3 E4가 정한 자리는 `params.message.messageId`다.
+ * **HTTP 헤더가 아니다.**
+ *
+ * 무엇을 "같은 요청"으로 볼지는 상대가 정할 수 없는 발신 측 지식이다.
+ * `consultId`로는 안 된다 — 사용자가 화면에서 다시 누르면 새 행이 열려
+ * 키가 매번 달라진다. 그래서 행이 아니라 **요청의 내용**에서 뽑는다.
+ *
+ * 창 경계에 걸친 재시도는 새 자문이 된다. 반대 방향(창을 키워 새 자문이
+ * 재시도로 삼켜지는 것)이 훨씬 나쁘다 — 사용자는 답을 받았다고 믿는데
+ * 옛 세션이 돌아온다.
+ */
+const idempotencyKey = (channelId: string, actorRef: string, utterance: string): string => {
+  const digest = createHash('sha256').update(utterance, 'utf8').digest('hex')
+  const window = Math.floor(Date.now() / IDEMPOTENCY_WINDOW_MS)
+  return uuidv5(`${channelId}:${actorRef}:${digest}:${window}`)
 }
 
 /** skill을 params에 싣는 상대(mentor)만 metadata를 갖는다 */
@@ -289,6 +319,7 @@ const call = async (
   endpoint: string,
   credential: string,
   taskId: string | undefined,
+  messageId: string,
   route: Route,
   request: ConsultRequest,
 ): Promise<TaskResponse> => {
@@ -301,7 +332,9 @@ const call = async (
       ...(metadata && { metadata }),
       message: {
         role: 'user',
-        messageId: randomUUID(),
+        // 멱등 키다 (G1). 재시도마다 새로 만들면 상대는 새 자문으로 연다 —
+        // ethos에서는 크레딧이 두 번 나간다
+        messageId,
         // 첫 호출에는 싣지 않는다 — "이어지는 턴에만 있다. 없으면 새 자문이다"
         // (5차 답변 Q5-1 ethos). 있으면 상대가 기존 세션 조회로 읽어 실패한다
         ...(taskId ? { taskId } : {}),
@@ -405,7 +438,14 @@ export const startConsult = async (
   })
 
   // 첫 호출 — taskId 없이 보낸다. 상대가 돌려준 id가 이 자문의 Task id다
-  const task = await call(endpoint, credential, undefined, route, prepared.request)
+  const task = await call(
+    endpoint,
+    credential,
+    undefined,
+    idempotencyKey(channelId, initiatorRef, utterance),
+    route,
+    prepared.request,
+  )
   const card = await readCard(endpoint)
 
   return transaction(async (client) => {
@@ -476,6 +516,8 @@ export const continueConsult = async (
     endpoint,
     credentialFor(loaded.route, userToken),
     loaded.consult.task_id,
+    // 이어지는 턴도 재시도될 수 있다. 이번 턴의 내용은 답변이다
+    idempotencyKey(loaded.consult.channel_id, participantRef, answer),
     loaded.route,
     loaded.request,
   )
