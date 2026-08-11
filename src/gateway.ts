@@ -80,14 +80,21 @@ export type ConsultRequest = {
   partyPid?: string
   /** `skill` 방언에서만. 카드의 skill id가 호출 키다 */
   skill?: string
+  /**
+   * `skill` 방언에서만 — skill이 구조화 입력을 요구할 때 호출자가 준다(예: afo
+   * `settlement-draft`의 정산 요청). 없으면 발화·맥락이 input이 된다. 발화 표면이
+   * 못 나르는 입력을 나르는 통로이며, D-16 ①(발화 하나)은 text 방언의 규칙이라
+   * 여기 걸리지 않는다
+   */
+  input?: Record<string, unknown>
 }
 
 /** 방언에 맞는 A2A part를 만든다. `text`는 발화만 나가므로 식별자가 원천적으로 없다 */
 const toParts = (route: Route, request: ConsultRequest): unknown[] => {
   if (route.wire === 'text') return [{ kind: 'text', text: request.utterance }]
 
-  const { skill, utterance, ...context } = request
-  return [{ kind: 'data', data: { skill, input: { utterance, ...context } } }]
+  const { skill, utterance, input, ...context } = request
+  return [{ kind: 'data', data: { skill, input: input ?? { utterance, ...context } } }]
 }
 
 /** skill을 params에 싣는 상대(mentor)만 metadata를 갖는다 */
@@ -165,6 +172,7 @@ export const buildRequest = (
   initiatorRef: string,
   utterance: string,
   skill?: string,
+  input?: Record<string, unknown>,
 ): ConsultRequest => {
   // 호명된 발화 하나만 싣는다 (D-16 ①)
   const request: ConsultRequest = { utterance, channelKind: facts.kind }
@@ -173,6 +181,7 @@ export const buildRequest = (
     // 본문에서 추측하지 않는다 — skill마다 인가가 다르다
     if (!skill) throw new DomainError('이 에이전트는 skill을 지정해야 부른다', 400)
     request.skill = skill
+    if (input) request.input = input
   }
 
   // 비식별 경로에는 참여자·파티 참조를 어떤 형태로도 넣지 않는다
@@ -184,6 +193,8 @@ export const buildRequest = (
 }
 
 type TaskResponse = {
+  /** 상대가 발급한 Task/세션 id — 이어지는 턴·재시도가 이 값을 쓴다 */
+  id?: string
   state: ConsultState
   text: string | null
   privateDetail?: string
@@ -225,7 +236,11 @@ const readTask = (body: {
       .map((part) => part.text ?? (part.data ? JSON.stringify(part.data) : ''))
       .join('') || null
 
-  return { state, text: fromStatus ?? fromArtifacts }
+  return {
+    ...(typeof body.result?.id === 'string' ? { id: body.result.id } : {}),
+    state,
+    text: fromStatus ?? fromArtifacts,
+  }
 }
 
 /**
@@ -266,7 +281,7 @@ export const forgetCards = (): void => cards.clear()
 const call = async (
   endpoint: string,
   credential: string,
-  taskId: string,
+  taskId: string | undefined,
   route: Route,
   request: ConsultRequest,
 ): Promise<TaskResponse> => {
@@ -280,8 +295,9 @@ const call = async (
       message: {
         role: 'user',
         messageId: randomUUID(),
-        // 재시도해도 같은 값이다 — 상대가 같은 세션을 돌려준다
-        taskId,
+        // 첫 호출에는 싣지 않는다 — "이어지는 턴에만 있다. 없으면 새 자문이다"
+        // (5차 답변 Q5-1 ethos). 있으면 상대가 기존 세션 조회로 읽어 실패한다
+        ...(taskId ? { taskId } : {}),
         parts: toParts(route, request),
       },
     },
@@ -338,8 +354,11 @@ const finish = async (
   task: TaskResponse,
 ): Promise<string | null> => {
   await client.query(
-    'update consult set state = $2, agent_id = $3, agent_version = $4, updated_at = now() where id = $1',
-    [consultId, task.state, card.id, card.version],
+    `update consult
+        set state = $2, agent_id = $3, agent_version = $4,
+            task_id = coalesce($5, task_id), updated_at = now()
+      where id = $1`,
+    [consultId, task.state, card.id, card.version, task.id ?? null],
   )
 
   // 지표 이벤트는 여기서 내지 않는다. C1은 72시간 판정을 기다리고 C2~C4는
@@ -354,6 +373,7 @@ export const startConsult = async (
   utterance: string,
   userToken?: string,
   skill?: string,
+  input?: Record<string, unknown>,
 ): Promise<ConsultResult> => {
   const route = routeFor(ansName)
   const endpoint = resolveEndpoint(ansName)
@@ -366,7 +386,7 @@ export const startConsult = async (
 
     const consultId = randomUUID()
     const taskId = randomUUID()
-    const request = buildRequest(route, facts, initiatorRef, utterance, skill)
+    const request = buildRequest(route, facts, initiatorRef, utterance, skill, input)
 
     await client.query(
       `insert into consult (id, channel_id, initiator_ref, agent_ans_name, task_id, state, skill)
@@ -377,7 +397,8 @@ export const startConsult = async (
     return { consultId, taskId, facts, request, agentParticipantId }
   })
 
-  const task = await call(endpoint, credential, prepared.taskId, route, prepared.request)
+  // 첫 호출 — taskId 없이 보낸다. 상대가 돌려준 id가 이 자문의 Task id다
+  const task = await call(endpoint, credential, undefined, route, prepared.request)
   const card = await readCard(endpoint)
 
   return transaction(async (client) => {
@@ -392,7 +413,8 @@ export const startConsult = async (
     )
     return {
       consultId: prepared.consultId,
-      taskId: prepared.taskId,
+      // 상대가 발급한 id가 이 자문의 Task id다. 안 돌려준 상대면 자체 발급분을 유지한다
+      taskId: task.id ?? prepared.taskId,
       state: task.state,
       ...(task.privateDetail !== undefined && { privateDetail: task.privateDetail }),
       messageId,

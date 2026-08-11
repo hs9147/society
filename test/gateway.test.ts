@@ -83,7 +83,7 @@ before(async () => {
       if (mode === 'safety') {
         reply({
           result: {
-            id: call.params.message.taskId,
+            id: call.params.message.taskId ?? call.id,  // 상대 발급 세션 id — 실상대처럼 uuid다
             kind: 'task',
             status: {
               state: 'completed',
@@ -101,7 +101,7 @@ before(async () => {
       const state = mode === 'input-required' && received.length === 1 ? 'input-required' : 'completed'
       reply({
         result: {
-          id: call.params.message.taskId,
+          id: call.params.message.taskId ?? call.id,  // 상대 발급 세션 id — 실상대처럼 uuid다
           kind: 'task',
           status: {
             state,
@@ -215,10 +215,13 @@ test('ethos 자문이 input-required로 되돌아오고 이어받아 completed�
   assert.equal(answered.statusCode, 200)
   assert.equal((answered.json() as { state: string }).state, 'completed')
 
-  // 재시도해도 같은 세션이다 — 새 Task를 만들면 맥락이 끊긴다
+  // 첫 호출에는 taskId가 없다 — "이어지는 턴에만 있다. 없으면 새 자문이다"
+  // (5차 답변 Q5-1). 이어지는 턴은 상대가 발급한 id를 싣는다
   assert.equal(received.length, 2)
-  assert.equal(received[0]?.taskId, received[1]?.taskId)
-  assert.equal(started.body['taskId'], received[0]?.taskId)
+  assert.equal(received[0]?.taskId, undefined)
+  assert.equal(received[1]?.taskId, started.body['taskId'])
+  // 상대가 발급한 id다 — society가 미리 만든 값이 아니라 첫 응답에서 온 값
+  assert.notEqual(started.body['taskId'], undefined)
 
   const messages = (
     await app.inject({ method: 'GET', url: `/channels/${channelId}/messages` })
