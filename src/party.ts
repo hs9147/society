@@ -58,6 +58,38 @@ export const createParty = async (
     return { partyId, channelId }
   })
 
+/** 솔로 파티의 역할 이름. terra `ROLE_KEY_PATTERN`을 만족한다 */
+export const SOLO_ROLE_KEY = 'solo'
+
+/**
+ * 솔로 파티 — 개인 자신이다 (`G-7`).
+ *
+ * 개인과 파티를 같은 개념으로 취급하므로 참여자에게는 등록과 동시에 자기 파티가
+ * 선다. **파티가 유일한 크레딧 잔고 소유자이자 소비 주체이므로 파티 없는 참여자는
+ * 잔고를 둘 자리가 없다.**
+ *
+ * 상태를 `Recruiting`으로 두는 것은 **가정이다**(`IR-R1`). `fillRole`이 그 상태를
+ * 요구하고, 다중 소속이 확정됐으므로 솔로 파티가 그대로 다인 파티로 자라나는 것이
+ * 자연스럽다. **개인 파티가 `Completed`로 끝나면 어떻게 되는지는 정해지지 않았다.**
+ *
+ * 이벤트를 내지 않는다 — `society.party.membership`의 `reason`은
+ * `selected`·`withdrew`·`expired` 셋뿐이고 등록에 해당하는 값이 없다.
+ */
+export const createSoloParty = async (
+  client: PoolClient,
+  participantRef: string,
+): Promise<string> => {
+  const partyId = randomUUID()
+  await client.query("insert into party (id, state) values ($1, 'Recruiting')", [partyId])
+  await client.query(
+    'insert into party_role (party_id, role_key, filled_by) values ($1, $2, $3)',
+    [partyId, SOLO_ROLE_KEY, participantRef],
+  )
+  const channelId = await openChannel('C1', client, partyId)
+  await joinChannel(channelId, 'person', participantRef, client)
+  return partyId
+}
+
 const loadParty = async (
   client: PoolClient,
   partyId: string,

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { config } from './config.js'
-import { pool } from './db.js'
+import { pool, transaction } from './db.js'
 import { DomainError } from './errors.js'
+import { createSoloParty } from './party.js'
 
 /**
  * S-6 Directory — 참여자를 소유한다. 에이전트는 참여자의 한 종류이며
@@ -76,29 +77,35 @@ export const register = async (input: RegisterInput): Promise<Participant> => {
   }
 
   const id = randomUUID()
-  const { rows } = await pool
-    .query<ParticipantRow>(
-      `insert into participant (id, kind, display_name, org_ref, profile_ref, ans_name, trust_tier)
+  return transaction(async (client) => {
+    const { rows } = await client
+      .query<ParticipantRow>(
+        `insert into participant (id, kind, display_name, org_ref, profile_ref, ans_name, trust_tier)
        values ($1, $2, $3, $4, $5, $6, $7)
        returning id, kind, display_name, org_ref, profile_ref, ans_name, trust_tier`,
-      [
-        id,
-        input.kind,
-        input.displayName,
-        input.orgRef ?? null,
-        input.profileRef ?? null,
-        input.ansName ?? null,
-        input.trustTier ?? null,
-      ],
-    )
-    .catch((error: { code?: string }) => {
-      if (error.code === '23505') throw new DomainError('이미 등록된 ANS 이름이다', 409)
-      throw error
-    })
+        [
+          id,
+          input.kind,
+          input.displayName,
+          input.orgRef ?? null,
+          input.profileRef ?? null,
+          input.ansName ?? null,
+          input.trustTier ?? null,
+        ],
+      )
+      .catch((error: { code?: string }) => {
+        if (error.code === '23505') throw new DomainError('이미 등록된 ANS 이름이다', 409)
+        throw error
+      })
 
-  const row = rows[0]
-  if (!row) throw new DomainError('등록에 실패했다', 500)
-  return toParticipant(row)
+    const row = rows[0]
+    if (!row) throw new DomainError('등록에 실패했다', 500)
+
+    // 사람에게만 선다 — 에이전트는 역할을 채우지 않고 잔고도 갖지 않는다
+    if (row.kind === 'person') await createSoloParty(client, row.id)
+
+    return toParticipant(row)
+  })
 }
 
 export const getParticipant = async (id: string): Promise<Participant> => {

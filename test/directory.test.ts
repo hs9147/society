@@ -135,3 +135,63 @@ test('고정 목록에 없는 ANS 이름은 endpoint가 해석되지 않는다',
   const unknown = agents.find((agent) => agent.ansName === 'unknown.chofam.ans')
   assert.equal(unknown?.endpoint, null)
 })
+
+test('G-7 — 사람을 등록하면 솔로 파티가 함께 선다', async () => {
+  const created = (
+    await app.inject({
+      method: 'POST',
+      url: '/participants',
+      headers: operatorAuth(),
+      payload: { kind: 'person', displayName: '캐럴' },
+    })
+  ).json() as { id: string }
+
+  const { rows } = await pool.query<{ party_id: string; role_key: string; state: string }>(
+    `select r.party_id, r.role_key, p.state
+       from party_role r join party p on p.id = r.party_id
+      where r.filled_by = $1`,
+    [created.id],
+  )
+
+  assert.equal(rows.length, 1, '솔로 파티가 정확히 1개여야 한다')
+  assert.equal(rows[0]?.role_key, 'solo')
+  assert.equal(rows[0]?.state, 'Recruiting')
+
+  // 파티가 유일한 소비 주체이므로 채널도 함께 서야 한다
+  const { rows: channels } = await pool.query<{ id: string; kind: string }>(
+    'select id, kind from channel where party_id = $1',
+    [rows[0]?.party_id],
+  )
+  assert.equal(channels.length, 1)
+  assert.equal(channels[0]?.kind, 'C1')
+})
+
+test('G-7 — 에이전트에게는 솔로 파티를 만들지 않는다', async () => {
+  const created = (
+    await app.inject({
+      method: 'POST',
+      url: '/participants',
+      headers: operatorAuth(),
+      payload: {
+        kind: 'agent',
+        displayName: '솔로없음',
+        ansName: 'nosolo.chofam.ans',
+        trustTier: 'community',
+      },
+    })
+  ).json() as { id: string }
+
+  const { rowCount } = await pool.query('select 1 from party_role where filled_by = $1', [
+    created.id,
+  ])
+  assert.equal(rowCount, 0, '에이전트는 역할을 채우지 않고 잔고도 갖지 않는다')
+})
+
+test('G-7 — 파티 없는 참여자를 만들 경로가 남아 있지 않다', async () => {
+  const { rows } = await pool.query<{ id: string }>(
+    `select p.id from participant p
+      where p.kind = 'person'
+        and not exists (select 1 from party_role r where r.filled_by = p.id::text)`,
+  )
+  assert.deepEqual(rows, [], '파티 없는 사람 참여자가 있다')
+})
