@@ -83,7 +83,47 @@ S-7a·S-7b의 완료 기준이 곧 리허설이므로 주관이 자연스럽다.
 
 **G2.** 이미 지켜지고 있다 — `input`은 요청 본문에서 그대로 오고 society가 채널에서 읽어 채우는 경로가 없다. `text` 방언에 온 `input`은 400이다.
 
-**남은 것:** 화면에서 다시 눌러 열린 **두 번째 `consult` 행**을 어떻게 다룰지는 정하지 않았다. 지금은 행이 둘 생기고 같은 답이 채널에 두 번 올라간다 — 크레딧은 한 번만 나가므로 **G1의 목적은 달성**됐고, 중복 게시를 없애려면 "같은 자문을 되돌려준다"는 표면 결정이 필요하다.
+### 실상대 확인 — [7차](work-order-inquiry-7.md) · [답변](work-order-answer-7.md)
+
+위 왕복 테스트의 상대는 대역이었고, **리허설은 G1보다 먼저 돌았다**(`88d1900` → `4943127`). 리허설에 **④**(같은 방·같은 사람·같은 발화를 10분 안에 두 번)를 더해 재실행을 청했고, 총괄이 실제 ethos로 돌렸다.
+
+**셋이 확인됐다.** `message.messageId` → `sessions.start(idempotencyKey)` → `credit_transactions.idempotency_key` 경로 · 조회 패턴이 `` `${키}:%` ``(다중 lot 차감이 여러 행이라 접미가 붙는다 — **보내는 값에 아무것도 더하거나 빼지 않는 것이 맞다**) · afo·mentor는 `messageId`를 스키마에 두지 않아 거부 경로가 없다.
+
+**그리고 결함 하나가 나왔다 — ethos 쪽이다.** 재전송에 세션과 크레딧은 지켜지는데 **`openingQuestion()`이 다시 불려 FSM이 한 칸 전진하고 첫 질문이 답 없이 버려진다.** `A2aService.open()`이 재생 여부를 볼 수 없기 때문이고(`StartedSession`에 `replayed`가 없다), 그것이 Q7-2의 답("읽을 수 없다")과 같은 뿌리다. `quick` 모드는 5단계 상한이 있어 재전송 몇 번이면 세션이 소진된다.
+
+→ **ethos에 수정 요구가 나갔다. S-7a는 그 뒤에 닫는다.** 대역 통과를 완료로 적었다면 §1이 옛 완료 기준을 버린 이유 — 결함이 있어도 통과하는 기준 — 을 그대로 반복하는 것이었다.
+
+### 창의 관측 — society 안에서 본다 (Q7-4)
+
+**창은 생태계 계약이 아니라 게이트웨이의 내부 파라미터다.** terra 지표에 넣으면 계약이 구현을 따라다니고, 창 값을 바꿀 때마다 지표의 뜻이 달라진다. 그래서 **이벤트를 늘리지 않고** `consult`에 두 칸을 뒀다(`013`).
+
+| 칸 | 무엇 |
+|---|---|
+| `idempotency_key` | 실제로 나간 키. 같은 키를 가진 행이 둘이면 **재생이 일어났고 창이 제 몫을 했다** |
+| `utterance_digest` | `sha256(발화)`. **창을 건너 같은 내용을 묶는 유일한 단서다** — 키는 창 번호가 섞여 있어 창이 다르면 값이 달라진다 |
+
+```sql
+-- 창이 좁으면: 같은 내용이 짧은 간격 안에서 서로 다른 키를 받았다 (재시도가 새 자문이 됐다)
+select count(*) from consult a join consult b
+    on (a.channel_id, a.initiator_ref, a.utterance_digest)
+     = (b.channel_id, b.initiator_ref, b.utterance_digest)
+   and b.created_at > a.created_at
+   and b.created_at < a.created_at + interval '10 minutes'
+ where a.idempotency_key <> b.idempotency_key;
+
+-- 창이 넓으면: 같은 키를 가진 행들의 간격 분포 (새 자문이 재시도로 삼켜졌다)
+select idempotency_key, max(created_at) - min(created_at) as span
+  from consult where idempotency_key is not null   -- 013 이전 행은 키가 없다
+ group by idempotency_key having count(*) > 1;
+```
+
+**조정 권한은 society다**(내부 파라미터이므로). 다만 **바꾼 값과 근거는 이 문서에 남긴다.** 지금 값은 `IDEMPOTENCY_WINDOW_MS = 10분`이고 **실측이 아니라 첫 값이다.**
+
+### 남은 것 — 중복 게시
+
+재전송도 `consult` 행을 새로 열어 같은 답이 방에 두 번 올라간다. 크레딧은 한 번만 나가므로 **G1의 목적은 달성**됐다. **표면 계약은 어느 쪽이든 바뀌지 않는다**(Q7-3 — A 유지 승인): ethos가 A2A 응답에 재생 표시를 실어 주면 society가 **행은 그대로 둔 채 채널 게시만 건너뛴다.** 그 전까지는 지금 동작을 유지한다 — `taskId` 동일성으로 판별하는 것은 이어지는 턴과 구분되지 않아 쓸 수 없고, 상대의 상태를 발신 측이 복제하는 방식도 기각됐다.
+
+**발화는 손대지 않는다**(Q7-5 — 버튼 확정). 앞뒤 공백 제거조차 하지 않는다. 재시도는 화면의 "다시 보내기"이므로 문자열이 그대로 오고, 정규화는 "같은 발화"의 정의를 society가 갖기 시작하는 첫 걸음이다(I-3).
 
 ---
 
