@@ -121,10 +121,17 @@ export const IDEMPOTENCY_WINDOW_MS = 10 * 60 * 1000
  * 재시도로 삼켜지는 것)이 훨씬 나쁘다 — 사용자는 답을 받았다고 믿는데
  * 옛 세션이 돌아온다.
  */
-const idempotencyKey = (channelId: string, actorRef: string, utterance: string): string => {
+const idempotencyOf = (
+  channelId: string,
+  actorRef: string,
+  utterance: string,
+): { key: string; digest: string } => {
+  // 발화는 손대지 않는다 — 앞뒤 공백 제거조차. "같은 발화"의 정의를 society가
+  // 갖기 시작하면 어디서 멈출지가 다시 결정 사항이 된다. 재시도는 화면의
+  // "다시 보내기"이므로 문자열이 그대로 온다 (7차 답변 Q7-5)
   const digest = createHash('sha256').update(utterance, 'utf8').digest('hex')
   const window = Math.floor(Date.now() / IDEMPOTENCY_WINDOW_MS)
-  return uuidv5(`${channelId}:${actorRef}:${digest}:${window}`)
+  return { key: uuidv5(`${channelId}:${actorRef}:${digest}:${window}`), digest }
 }
 
 /** skill을 params에 싣는 상대(mentor)만 metadata를 갖는다 */
@@ -418,6 +425,7 @@ export const startConsult = async (
   const route = routeFor(ansName)
   const endpoint = resolveEndpoint(ansName)
   const credential = credentialFor(route, userToken)
+  const idempotency = idempotencyOf(channelId, initiatorRef, utterance)
 
   const prepared = await transaction(async (client) => {
     const facts = await channelFacts(client, channelId)
@@ -429,23 +437,27 @@ export const startConsult = async (
     const request = buildRequest(route, facts, initiatorRef, utterance, skill, input)
 
     await client.query(
-      `insert into consult (id, channel_id, initiator_ref, agent_ans_name, task_id, state, skill)
-       values ($1, $2, $3, $4, $5, 'working', $6)`,
-      [consultId, channelId, initiatorRef, ansName, taskId, skill ?? null],
+      `insert into consult
+         (id, channel_id, initiator_ref, agent_ans_name, task_id, state, skill,
+          idempotency_key, utterance_digest)
+       values ($1, $2, $3, $4, $5, 'working', $6, $7, $8)`,
+      [
+        consultId,
+        channelId,
+        initiatorRef,
+        ansName,
+        taskId,
+        skill ?? null,
+        idempotency.key,
+        idempotency.digest,
+      ],
     )
     await logExchange(client, consultId, 'request', request)
     return { consultId, taskId, facts, request, agentParticipantId }
   })
 
   // 첫 호출 — taskId 없이 보낸다. 상대가 돌려준 id가 이 자문의 Task id다
-  const task = await call(
-    endpoint,
-    credential,
-    undefined,
-    idempotencyKey(channelId, initiatorRef, utterance),
-    route,
-    prepared.request,
-  )
+  const task = await call(endpoint, credential, undefined, idempotency.key, route, prepared.request)
   const card = await readCard(endpoint)
 
   return transaction(async (client) => {
@@ -516,8 +528,10 @@ export const continueConsult = async (
     endpoint,
     credentialFor(loaded.route, userToken),
     loaded.consult.task_id,
-    // 이어지는 턴도 재시도될 수 있다. 이번 턴의 내용은 답변이다
-    idempotencyKey(loaded.consult.channel_id, participantRef, answer),
+    // 이어지는 턴도 재시도될 수 있다. 이번 턴의 내용은 답변이다.
+    // consult 행에는 남기지 않는다 — 행에 적힌 키는 그 자문을 연 첫 호출의
+    // 것이고, 창 관측이 세는 것도 새 자문이지 이어지는 턴이 아니다
+    idempotencyOf(loaded.consult.channel_id, participantRef, answer).key,
     loaded.route,
     loaded.request,
   )

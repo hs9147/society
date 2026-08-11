@@ -406,11 +406,26 @@ test('같은 방·같은 사람·같은 발화의 재전송이 같은 세션으�
 
   // **미결을 적어 둔다.** 재전송도 consult 행을 새로 열므로 같은 답이 방에 두 번
   // 올라간다. 크레딧은 한 번만 나가므로 G1의 목적은 달성됐고, 중복 게시를 없애려면
-  // "같은 자문을 되돌려준다"는 표면 결정이 필요하다
+  // ethos가 재생 표시를 실어 줘야 한다 (7차 답변 Q7-2 B)
   const messages = (
     await app.inject({ method: 'GET', url: `/channels/${channelId}/messages` })
   ).json() as { authorKind: string }[]
   assert.equal(messages.filter((message) => message.authorKind === 'agent').length, 4)
+
+  // 창의 관측 경로 (Q7-4) — terra 이벤트를 늘리지 않고 자기 테이블에서 본다
+  const rows = (
+    await pool.query<{ idempotency_key: string; utterance_digest: string }>(
+      'select idempotency_key, utterance_digest from consult where channel_id = $1 order by created_at',
+      [channelId],
+    )
+  ).rows
+  // 재생이 일어난 자문 둘은 같은 키를 갖는다 — 창이 제 몫을 했다는 표시다
+  assert.equal(rows[0]?.idempotency_key, rows[1]?.idempotency_key)
+  // digest는 창을 건너 같은 내용을 묶는다. 키는 창·부른 사람이 섞여 있어 못 한다 —
+  // "창이 좁아 재시도가 새 자문이 됐다"를 세려면 이 둘이 다 필요하다
+  assert.equal(rows[3]?.utterance_digest, rows[0]?.utterance_digest)
+  assert.notEqual(rows[3]?.idempotency_key, rows[0]?.idempotency_key)
+  assert.notEqual(rows[2]?.utterance_digest, rows[0]?.utterance_digest)
 })
 
 test('구조화 입력을 못 나르는 상대에는 input을 받지 않는다', async () => {
