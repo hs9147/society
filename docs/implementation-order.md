@@ -44,9 +44,46 @@ S-7a·S-7b의 완료 기준이 곧 리허설이므로 주관이 자연스럽다.
 > ② Outbox → terra Ingest 저장 1건 — 출처 연결 확인(`OBSERVATION.source_id NOT NULL`)
 > ③ 전 과정이 **재현 가능한 스크립트**로 남음
 
-②의 배선은 이미 있다 — `index.ts`가 `terraEndpoint` 설정 시 Outbox 워커를 돌리고, 없으면 이벤트가 Outbox에 남는 설계다. 리허설에서는 endpoint를 넣고 돌린다. terra 쪽 토큰은 `TERRA_INGEST_TOKENS` 공유 비밀이다.
+②의 배선은 이미 있다 — `index.ts`가 `terraEndpoint` 설정 시 Outbox 워커를 돌리고, 없으면 이벤트가 Outbox에 남는 설계다. 리허설에서는 endpoint를 넣고 돌린다. terra 쪽 토큰은 `TERRA_INGEST_TOKENS` 공유 비밀이고, 발신 측 society가 싣는 것은 `TERRA_INGEST_TOKEN` 하나다.
 
 **임시 자격은 커밋하지 않는다**(IR-R3). 스크립트는 생성 절차만 담는다.
+
+### 결과 — 전 항목 통과 (`88d1900`)
+
+| | 결과 |
+|---|---|
+| ① 왕복 | afo `completed` · mentor `completed` · ethos `input-required` |
+| ② Outbox → terra | `sent=1`, `OBSERVATION.source_id` 연결 확인 |
+| ③ 재현 | `pnpm rehearsal` — 절차는 [README](../README.md#왕복-리허설-ir-1) |
+
+**실행이 잡은 결함 넷**은 모두 society 쪽이었고 같은 커밋에서 고쳤다: 첫 호출에 `taskId`를 실어 ethos 세션 조회가 깨진 것 · Outbox 발신에 인증이 없어 terra가 전부 거부한 것 · `consult` 표면에 구조화 입력 통로가 없어 afo `settlement-draft`를 못 부른 것 · 리허설 스크립트가 방언 개정을 안 따라가고 발신할 이벤트를 안 만든 것.
+
+**뒤따라 고친 것**([6차 질의서](work-order-inquiry-6.md) 이전 · 저장소 안에서 닫힘): `task_id`의 발급자가 상대로 바뀌었으므로 칸도 상대의 것으로 고쳤다 — `uuid`→`text`, 전역 `unique`→`(agent_ans_name, task_id)`. 상대 셋이 지금 uuid를 준다는 것은 계약이 아니고, 상대마다 id 공간이 따로다.
+
+**남았던 것 — 닫혔다:** 첫 호출의 재시도 중복 방지. 종전에는 society가 만든 `taskId`가 그 역할을 겸했는데 ①의 수정으로 첫 호출에서 사라졌다. [6차 답변 Q6-1](work-order-answer-6.md)이 자리를 짚어 줬고(헤더가 아니라 `params.message.messageId`), 아래 G1로 구현했다.
+
+---
+
+## 3.1 계약 규칙 — 6차 답변으로 추가
+
+| # | 규칙 |
+|---|---|
+| **G1** | **첫 호출에 `params.message.messageId`를 멱등 키로 싣는다**(규격 v1.3 E4 — 헤더가 아니다). 키는 **(채널 · 발의자 · 발화 · 10분 창)**으로 뽑는다. 창이 없으면 키가 영구적이라 *같은 질문을 나중에 다시 묻는 것*이 막힌다([6차 답변 Q6-1](work-order-answer-6.md)) |
+| **G2** | **`input`은 발의자가 명시적으로 제공한 값만 담는다. society가 채널에서 읽어 채우지 않는다.** 채널 맥락을 채워 넣으면 방언과 무관하게 D-16 ①이 무력해진다([6차 답변 Q6-3](work-order-answer-6.md)) |
+
+**G1이 S-7a 완료 기준의 미충족분이었다** — 리허설 통과가 이 항목을 닫지 않았다.
+
+### 구현 — 둘 다 반영
+
+**G1.** `params.message.messageId`를 `uuidv5(채널 : 발의자 : sha256(발화) : floor(now/10분))`로 싣는다. 종전 `randomUUID()` 한 줄이 재시도마다 새 키를 만들고 있었다. 이어지는 턴도 같은 규칙으로 뽑되 내용은 그 턴의 답변이다.
+
+§1의 완료 기준("같은 키 재전송 시 같은 세션")을 **왕복 테스트로 확인했다** — 같은 방·같은 사람·같은 발화의 재전송이 같은 키를 싣고 같은 세션을 되받는다. 발화가 다르거나 부른 사람이 다르면 새 자문이다. **`10분`은 실측이 아니라 첫 값이다**(`IDEMPOTENCY_WINDOW_MS`).
+
+**따라온 스키마 변경:** 011이 세운 `(agent_ans_name, task_id)` unique를 G1이 거짓으로 만들어 012에서 풀었다. 재전송에 상대가 같은 세션을 돌려주면 **consult 행 둘이 한 세션을 가리키는 것이 정상**이고, 그것이 곧 크레딧이 두 번 안 나갔다는 뜻이다.
+
+**G2.** 이미 지켜지고 있다 — `input`은 요청 본문에서 그대로 오고 society가 채널에서 읽어 채우는 경로가 없다. `text` 방언에 온 `input`은 400이다.
+
+**남은 것:** 화면에서 다시 눌러 열린 **두 번째 `consult` 행**을 어떻게 다룰지는 정하지 않았다. 지금은 행이 둘 생기고 같은 답이 채널에 두 번 올라간다 — 크레딧은 한 번만 나가므로 **G1의 목적은 달성**됐고, 중복 게시를 없애려면 "같은 자문을 되돌려준다"는 표면 결정이 필요하다.
 
 ---
 

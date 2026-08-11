@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { type Server, createServer } from 'node:http'
 import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
@@ -18,15 +19,21 @@ type Part = { kind: string; text?: string; data?: { skill?: string; input?: Cons
 type Received = {
   authorization: string | undefined
   taskId: string
+  messageId: string
   parts: Part[]
   metadata?: { skillId?: string }
 }
+
+/** 멱등 키 → 세션. ethos가 같은 키에 같은 세션을 돌려주는 것을 흉내 낸다 (G1) */
+const sessions = new Map<string, string>()
 
 const app = buildServer()
 let alice: Actor
 let bob: Actor
 const received: Received[] = []
 let mode: 'input-required' | 'completed' | 'credits' | 'safety' = 'completed'
+/** 상대가 발급하는 세션 id를 고정한다. undefined면 대역 기본값(uuid) */
+let idOverride: string | undefined
 let agent: Server
 const endpoints: Record<string, string> = {}
 
@@ -56,11 +63,15 @@ before(async () => {
 
       const call = JSON.parse(raw) as {
         id: string
-        params: { metadata?: { skillId?: string }; message: { taskId: string; parts: Part[] } }
+        params: {
+          metadata?: { skillId?: string }
+          message: { taskId: string; messageId: string; parts: Part[] }
+        }
       }
       received.push({
         authorization: request.headers.authorization,
         taskId: call.params.message.taskId,
+        messageId: call.params.message.messageId,
         parts: call.params.message.parts,
         ...(call.params.metadata && { metadata: call.params.metadata }),
       })
@@ -68,6 +79,16 @@ before(async () => {
       response.setHeader('content-type', 'application/json')
       const reply = (payload: object): void =>
         response.end(JSON.stringify({ jsonrpc: '2.0', id: call.id, ...payload }))
+
+      // 상대가 발급하는 세션 id. 대역은 uuid를 주지만 A2A id는 불투명 문자열이므로
+      // 그렇지 않은 상대를 흉내 낼 수 있어야 한다.
+      // **같은 멱등 키가 다시 오면 같은 세션을 돌려준다** — ethos의 replayed다
+      const sessionId =
+        idOverride ??
+        call.params.message.taskId ??
+        sessions.get(call.params.message.messageId) ??
+        call.id
+      sessions.set(call.params.message.messageId, sessionId)
 
       if (mode === 'credits') {
         reply({
@@ -83,7 +104,7 @@ before(async () => {
       if (mode === 'safety') {
         reply({
           result: {
-            id: call.params.message.taskId ?? call.id,  // 상대 발급 세션 id — 실상대처럼 uuid다
+            id: sessionId,
             kind: 'task',
             status: {
               state: 'completed',
@@ -101,7 +122,7 @@ before(async () => {
       const state = mode === 'input-required' && received.length === 1 ? 'input-required' : 'completed'
       reply({
         result: {
-          id: call.params.message.taskId ?? call.id,  // 상대 발급 세션 id — 실상대처럼 uuid다
+          id: sessionId,
           kind: 'task',
           status: {
             state,
@@ -350,6 +371,92 @@ test('afo는 {skill, input} 래퍼로 부르고 가명만 나간다', async () =
     utterance: '질문',
   })
   assert.equal(noSkill.statusCode, 400)
+})
+
+test('같은 방·같은 사람·같은 발화의 재전송이 같은 세션으로 돌아온다 (G1)', async () => {
+  received.length = 0
+  mode = 'completed'
+  const channelId = await openChannelWith(alice)
+  const utterance = '같은 질문을 두 번 누른다'
+
+  const first = await consult(channelId, alice, { ansName: 'ethos.chofam.ans', utterance })
+  const again = await consult(channelId, alice, { ansName: 'ethos.chofam.ans', utterance })
+  assert.equal(first.statusCode, 201)
+  assert.equal(again.statusCode, 201)
+
+  // 키의 자리는 params.message.messageId다 — HTTP 헤더가 아니다 (규격 v1.3 E4)
+  assert.equal(received.length, 2)
+  assert.equal(received[0]?.messageId, received[1]?.messageId, '재전송이 새 키를 만들었다')
+  // 상대가 같은 세션을 돌려준다 — ethos에서 크레딧이 두 번 나가지 않는다
+  assert.equal(first.body['taskId'], again.body['taskId'])
+
+  // 발화가 다르면 재시도가 아니라 새 자문이다
+  const other = await consult(channelId, alice, {
+    ansName: 'ethos.chofam.ans',
+    utterance: '다른 질문입니다',
+  })
+  assert.notEqual(received[2]?.messageId, received[0]?.messageId)
+  assert.notEqual(other.body['taskId'], first.body['taskId'])
+
+  // 부른 사람이 다르면 남의 세션을 물려받지 않는다
+  await app.inject({ method: 'POST', url: `/channels/${channelId}/members`, headers: bob.auth })
+  const byBob = await consult(channelId, bob, { ansName: 'ethos.chofam.ans', utterance })
+  assert.notEqual(received[3]?.messageId, received[0]?.messageId)
+  assert.notEqual(byBob.body['taskId'], first.body['taskId'])
+
+  // **미결을 적어 둔다.** 재전송도 consult 행을 새로 열므로 같은 답이 방에 두 번
+  // 올라간다. 크레딧은 한 번만 나가므로 G1의 목적은 달성됐고, 중복 게시를 없애려면
+  // "같은 자문을 되돌려준다"는 표면 결정이 필요하다
+  const messages = (
+    await app.inject({ method: 'GET', url: `/channels/${channelId}/messages` })
+  ).json() as { authorKind: string }[]
+  assert.equal(messages.filter((message) => message.authorKind === 'agent').length, 4)
+})
+
+test('구조화 입력을 못 나르는 상대에는 input을 받지 않는다', async () => {
+  received.length = 0
+  mode = 'completed'
+  const channelId = await openChannelWith(alice)
+
+  // mentor는 text 방언이라 input을 실을 자리가 없다. 조용히 버리면 호출자는 전달된 줄 안다
+  const rejected = await consult(channelId, alice, {
+    ansName: 'mentor.chofam.ans',
+    utterance: '질문',
+    skill: 'knowledge-query',
+    input: { totalInflow: '1000000' },
+  })
+  assert.equal(rejected.statusCode, 400)
+  assert.equal(received.length, 0, '거절은 상대에 닿기 전이다')
+})
+
+test('Task id는 상대가 발급한다 — uuid가 아니어도, 상대끼리 겹쳐도 받는다', async () => {
+  received.length = 0
+  mode = 'completed'
+  const channelId = await openChannelWith(alice)
+  // A2A Task id는 불투명 문자열이다. 셋이 지금 uuid를 주는 것은 계약이 아니다.
+  // 실행마다 다르게 둔다 — 한 상대가 같은 id를 두 번 주는 것은 제약이 막는 게 맞다
+  idOverride = `sess_A2A-not-a-uuid-${randomUUID()}`
+
+  try {
+    // 저장에서 깨지면 상대는 일을 다 하고(ethos는 크레딧을 쓰고) society만 답을 잃는다
+    const ethos = await consult(channelId, alice, {
+      ansName: 'ethos.chofam.ans',
+      utterance: '불투명 id를 주는 상대',
+    })
+    assert.equal(ethos.statusCode, 201)
+    assert.equal(ethos.body['taskId'], idOverride)
+
+    // 상대마다 id 공간이 따로다 — 다른 상대가 같은 문자열을 줘도 막을 근거가 없다
+    const afo = await consult(channelId, alice, {
+      ansName: 'afo.chofam.ans',
+      utterance: '정산 배분을 봐 주세요',
+      skill: 'settlement-draft',
+    })
+    assert.equal(afo.statusCode, 201)
+    assert.equal(afo.body['taskId'], idOverride)
+  } finally {
+    idOverride = undefined
+  }
 })
 
 test('호명된 발화 하나만 전달된다 — 방의 다른 발화는 나가지 않는다 (D-16 ①)', async () => {
