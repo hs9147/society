@@ -191,14 +191,19 @@ Draft → Cancelled (철회)   Recruiting → Cancelled (기한 만료)
 
 **봉투는 상대마다 다르다**(5차 답변 Q5-1). 규격이 메시지 본문 형태를 정하지 않고 각 카드가 선언하므로 "하나의 봉투"는 없다.
 
-| 방언 | 상대 | 형태 |
+| 상대 | 본문 | skill 지목 |
 |---|---|---|
-| `text` | ethos · mentor | `parts: [{ kind: 'text', text }]` — **구조화 페이로드를 받는 자리가 없다.** 발화 텍스트가 전부이므로 식별자를 실을 자리가 원천적으로 없다 |
-| `skill` | afo | `parts: [{ kind: 'data', data: { skill, input } }]` — **카드의 skill id가 호출 키다** |
+| **ethos** | `parts: [{ kind: 'text', text }]` | 없음 |
+| **mentor** | 〃 | **`params.metadata.skillId` 필수** — 없으면 `INVALID_PARAMS`다 |
+| **afo** | `parts: [{ kind: 'data', data: { skill, input } }]` | `data.skill` |
+
+`text` 본문에는 **구조화 페이로드를 받는 자리가 없다.** 발화 텍스트가 전부이므로 mentor행 비식별은 "필드를 넣지 않는다"가 아니라 **실을 자리가 없다**가 된다.
+
+**mentor가 본문에서 skill을 추측하지 않는 이유**는 skill마다 인가가 달라 **휴리스틱에 보안 결정을 넘기지 않기 위해서다.** `knowledge-query`(자문)는 serviceBearer 필수이고 `agent-search`(탐색)는 공개다 — 서비스 신원 구분이 카드 수준에서 확인된다.
 
 - **`agent.id`·`version`은 응답에 없다 — 양쪽 다.** 카드(`/.well-known/agent-card.json`)에서 읽는다
 - **안전 게이트 종료는 `error`로 오지 않는다.** 상대가 잡아 **`completed` Task의 `status.message`에 안내 원문을 실어** 돌려준다 — society가 되읽을 것이 없다
-- 실패도 상대마다 다르다 — ethos는 JSON-RPC `error` + `error.data.code`, afo는 `result`의 `state: "failed"`다
+- 실패도 상대마다 다르다 — ethos는 JSON-RPC `error` + `error.data.code`, afo는 `result`의 `state: "failed"`, **mentor의 인증 실패는 HTTP 401**이다(인증은 전송 계층 관심사)
 
 **D-16은 ①로 확정됐다**(3차 답변 Q3-6) — 에이전트는 **호명된 발화만** 본다. 전달 단위는 멘션된 **그 발화 하나**이고 필요한 맥락은 호명한 사람이 발화에 담는다. "초대 후 스레드 전체"는 ①의 결정 근거(넘어간 발화는 회수 불가)를 도로 잃는 중간 형태라 배제한다. **C2에도 같다** — A 파티의 에이전트는 B 파티의 발화를 멘션 없이 보지 못한다. **남은 것은 mentor 합의이며 제안문은 society가 들고 간다.**
 
