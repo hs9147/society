@@ -181,7 +181,14 @@ export const buildRequest = (
     // 본문에서 추측하지 않는다 — skill마다 인가가 다르다
     if (!skill) throw new DomainError('이 에이전트는 skill을 지정해야 부른다', 400)
     request.skill = skill
-    if (input) request.input = input
+    if (input) {
+      // text 방언은 발화만 나르므로 input을 실을 자리가 없다. 조용히 버리면
+      // 호출자는 전달됐다고 믿는다 — 못 나르는 것은 못 나른다고 답한다
+      if (route.wire !== 'data') {
+        throw new DomainError('이 에이전트는 구조화 입력을 받지 않는다', 400)
+      }
+      request.input = input
+    }
   }
 
   // 비식별 경로에는 참여자·파티 참조를 어떤 형태로도 넣지 않는다

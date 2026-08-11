@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { type Server, createServer } from 'node:http'
 import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
@@ -27,6 +28,8 @@ let alice: Actor
 let bob: Actor
 const received: Received[] = []
 let mode: 'input-required' | 'completed' | 'credits' | 'safety' = 'completed'
+/** 상대가 발급하는 세션 id를 고정한다. undefined면 대역 기본값(uuid) */
+let idOverride: string | undefined
 let agent: Server
 const endpoints: Record<string, string> = {}
 
@@ -69,6 +72,10 @@ before(async () => {
       const reply = (payload: object): void =>
         response.end(JSON.stringify({ jsonrpc: '2.0', id: call.id, ...payload }))
 
+      // 상대가 발급하는 세션 id. 대역은 uuid를 주지만 A2A id는 불투명 문자열이므로
+      // 그렇지 않은 상대를 흉내 낼 수 있어야 한다
+      const sessionId = idOverride ?? call.params.message.taskId ?? call.id
+
       if (mode === 'credits') {
         reply({
           error: {
@@ -83,7 +90,7 @@ before(async () => {
       if (mode === 'safety') {
         reply({
           result: {
-            id: call.params.message.taskId ?? call.id,  // 상대 발급 세션 id — 실상대처럼 uuid다
+            id: sessionId,
             kind: 'task',
             status: {
               state: 'completed',
@@ -101,7 +108,7 @@ before(async () => {
       const state = mode === 'input-required' && received.length === 1 ? 'input-required' : 'completed'
       reply({
         result: {
-          id: call.params.message.taskId ?? call.id,  // 상대 발급 세션 id — 실상대처럼 uuid다
+          id: sessionId,
           kind: 'task',
           status: {
             state,
@@ -350,6 +357,52 @@ test('afo는 {skill, input} 래퍼로 부르고 가명만 나간다', async () =
     utterance: '질문',
   })
   assert.equal(noSkill.statusCode, 400)
+})
+
+test('구조화 입력을 못 나르는 상대에는 input을 받지 않는다', async () => {
+  received.length = 0
+  mode = 'completed'
+  const channelId = await openChannelWith(alice)
+
+  // mentor는 text 방언이라 input을 실을 자리가 없다. 조용히 버리면 호출자는 전달된 줄 안다
+  const rejected = await consult(channelId, alice, {
+    ansName: 'mentor.chofam.ans',
+    utterance: '질문',
+    skill: 'knowledge-query',
+    input: { totalInflow: '1000000' },
+  })
+  assert.equal(rejected.statusCode, 400)
+  assert.equal(received.length, 0, '거절은 상대에 닿기 전이다')
+})
+
+test('Task id는 상대가 발급한다 — uuid가 아니어도, 상대끼리 겹쳐도 받는다', async () => {
+  received.length = 0
+  mode = 'completed'
+  const channelId = await openChannelWith(alice)
+  // A2A Task id는 불투명 문자열이다. 셋이 지금 uuid를 주는 것은 계약이 아니다.
+  // 실행마다 다르게 둔다 — 한 상대가 같은 id를 두 번 주는 것은 제약이 막는 게 맞다
+  idOverride = `sess_A2A-not-a-uuid-${randomUUID()}`
+
+  try {
+    // 저장에서 깨지면 상대는 일을 다 하고(ethos는 크레딧을 쓰고) society만 답을 잃는다
+    const ethos = await consult(channelId, alice, {
+      ansName: 'ethos.chofam.ans',
+      utterance: '불투명 id를 주는 상대',
+    })
+    assert.equal(ethos.statusCode, 201)
+    assert.equal(ethos.body['taskId'], idOverride)
+
+    // 상대마다 id 공간이 따로다 — 다른 상대가 같은 문자열을 줘도 막을 근거가 없다
+    const afo = await consult(channelId, alice, {
+      ansName: 'afo.chofam.ans',
+      utterance: '정산 배분을 봐 주세요',
+      skill: 'settlement-draft',
+    })
+    assert.equal(afo.statusCode, 201)
+    assert.equal(afo.body['taskId'], idOverride)
+  } finally {
+    idOverride = undefined
+  }
 })
 
 test('호명된 발화 하나만 전달된다 — 방의 다른 발화는 나가지 않는다 (D-16 ①)', async () => {

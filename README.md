@@ -21,6 +21,24 @@ POSTGRES_PASSWORD=... docker compose up -d
 
 `api`는 포트를 열지 않는다 — 단일 호스트 내부 통신이며 외부 노출은 slime Hub 배치와 함께 결정된다([업무지시서](docs/work-order.md) S-1).
 
+## 왕복 리허설 (IR-1)
+
+게이트웨이 경유 왕복과 Outbox→terra 발신을 한 번에 확인한다. 상대가 안 서 있으면 그 항목만 실패로 적고 나머지를 계속한다.
+
+```bash
+pnpm build && pnpm rehearsal
+```
+
+상대를 먼저 세워야 하는 경우가 있다 — afo는 발급자 JWKS 없이 기동을 거부하고, 상대들은 기동 시점에 발급자 주소를 알아야 한다. 그때만 아래를 쓴다.
+
+| 변수 | 쓰임 |
+|---|---|
+| `REHEARSAL_KEY_FILE` | 발급자 개인키 PEM. 같은 키의 공개분을 상대 JWKS에 넣어 두면 상대를 먼저 세울 수 있다. 없으면 실행할 때 즉석 생성한다 |
+| `REHEARSAL_ISSUER_PORT` | 발급자 포트 고정. 기본값 0(임의 포트) |
+| `REHEARSAL_SUBJECT` | 토큰 `sub` 고정. 상대가 주체를 미리 등록해 둬야 할 때 |
+
+**키는 실행할 때 만들고 커밋하지 않는다**(IR-R3). 발급자는 `127.0.0.1`에 바인딩하므로 상대는 같은 네트워크 이름공간에 있어야 한다. terra 발신에는 `TERRA_ENDPOINT`와 `TERRA_INGEST_TOKEN`이 함께 필요하다 — 토큰이 없으면 terra가 전부 거부한다.
+
 ## 문서
 
 | 문서 | 내용 |

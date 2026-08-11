@@ -341,6 +341,8 @@ society는 인위적 왕복 간격을 두지 않는다 — 속도 제한은 etho
 | **D-16** | **방 참여 에이전트의 발화 가시 범위** — society 안은 **①(호명된 발화만)로 확정**. ①은 mentor 불변 조건을 강화하는 방향이라 **구현을 막지 않는다** — 합의 기록만 M-5 라운드에서([4차 답변 A-3](work-order-answer-4.md)) | **mentor** | S-7a 배포 전 |
 | — | mentor Agent Card (M-5) | mentor | **mentor 왕복 차단** |
 | — | ethos LLM 실호출(ADC 준비) | 주관자 | **S-7a 완료 차단** |
+| **Q6-1** | **첫 호출의 재시도 중복 방지** — `taskId`가 겸하던 역할이 리허설 수정으로 사라졌고, 완료 기준이 부르는 `idempotency-key`는 보낸 적이 없다([6차 질의서](work-order-inquiry-6.md)) | ethos · afo · mentor | **S-7a 완료 차단** |
+| **Q6-2** | afo **자문용** skill id와 `input` 스키마의 정본 — 모르는 skill은 아무도 부르지 못한다 | afo | M3 전 (S-7b 자문 경로) |
 | **D-8** (society) | 평판 집계식 | — | M3 전 (S-10의 집계 부분 차단) |
 | **D-18** | 파티에 에이전트를 추가할 자격과 주체 — Policy Gate의 일이다 | — | M3 전 (S-9) |
 | **D-19** | 후보 탐색 경로 — ANS는 답하지 않는다 | **mentor** | M3 전 |
@@ -372,3 +374,4 @@ society는 인위적 왕복 간격을 두지 않는다 — 속도 제한은 etho
 | ~~afo A-1~~ | **완결**(`e6855d8`) — 카드 GET + 상주 서버. S-7b 상대측 준비 끝 |
 | ~~D-20~~ | `/browse` 구현 완료 — cursor·limit·order. **등급 필터는 호출자 몫**(규격의 결정) |
 | ~~S-5a 부트스트랩~~ | 참여자 등록·신원 연결은 **운영자 전용**. 셀프 온보딩은 M3 C4와 함께([4차 답변 A-1](work-order-answer-4.md)) |
+| ~~Q5-1 봉투 형태~~ | 방언 셋 확정 후 **[IR-1 리허설 전 항목 통과](implementation-order.md#결과--전-항목-통과-88d1900)** — 왕복 3종 · Outbox→terra 1건 · 재현 스크립트 |

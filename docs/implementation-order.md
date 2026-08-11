@@ -44,9 +44,23 @@ S-7a·S-7b의 완료 기준이 곧 리허설이므로 주관이 자연스럽다.
 > ② Outbox → terra Ingest 저장 1건 — 출처 연결 확인(`OBSERVATION.source_id NOT NULL`)
 > ③ 전 과정이 **재현 가능한 스크립트**로 남음
 
-②의 배선은 이미 있다 — `index.ts`가 `terraEndpoint` 설정 시 Outbox 워커를 돌리고, 없으면 이벤트가 Outbox에 남는 설계다. 리허설에서는 endpoint를 넣고 돌린다. terra 쪽 토큰은 `TERRA_INGEST_TOKENS` 공유 비밀이다.
+②의 배선은 이미 있다 — `index.ts`가 `terraEndpoint` 설정 시 Outbox 워커를 돌리고, 없으면 이벤트가 Outbox에 남는 설계다. 리허설에서는 endpoint를 넣고 돌린다. terra 쪽 토큰은 `TERRA_INGEST_TOKENS` 공유 비밀이고, 발신 측 society가 싣는 것은 `TERRA_INGEST_TOKEN` 하나다.
 
 **임시 자격은 커밋하지 않는다**(IR-R3). 스크립트는 생성 절차만 담는다.
+
+### 결과 — 전 항목 통과 (`88d1900`)
+
+| | 결과 |
+|---|---|
+| ① 왕복 | afo `completed` · mentor `completed` · ethos `input-required` |
+| ② Outbox → terra | `sent=1`, `OBSERVATION.source_id` 연결 확인 |
+| ③ 재현 | `pnpm rehearsal` — 절차는 [README](../README.md#왕복-리허설-ir-1) |
+
+**실행이 잡은 결함 넷**은 모두 society 쪽이었고 같은 커밋에서 고쳤다: 첫 호출에 `taskId`를 실어 ethos 세션 조회가 깨진 것 · Outbox 발신에 인증이 없어 terra가 전부 거부한 것 · `consult` 표면에 구조화 입력 통로가 없어 afo `settlement-draft`를 못 부른 것 · 리허설 스크립트가 방언 개정을 안 따라가고 발신할 이벤트를 안 만든 것.
+
+**뒤따라 고친 것**([6차 질의서](work-order-inquiry-6.md) 이전 · 저장소 안에서 닫힘): `task_id`의 발급자가 상대로 바뀌었으므로 칸도 상대의 것으로 고쳤다 — `uuid`→`text`, 전역 `unique`→`(agent_ans_name, task_id)`. 상대 셋이 지금 uuid를 준다는 것은 계약이 아니고, 상대마다 id 공간이 따로다.
+
+**남은 것:** 첫 호출의 재시도 중복 방지. 종전에는 society가 만든 `taskId`가 그 역할을 겸했는데 ①의 수정으로 첫 호출에서 사라졌다. §1의 완료 기준("같은 `idempotency-key` 재전송 시 같은 세션")을 실제 헤더로 채우려면 ethos의 계약이 필요하다 — [6차 질의서 Q6-1](work-order-inquiry-6.md).
 
 ---
 
