@@ -178,6 +178,28 @@ for (const ansName of agents) {
   )
 }
 
+// ── ④ 멱등 — 같은 발화의 재전송이 같은 세션으로 돌아온다 (G1) ─────────────
+// 총괄의 세 기준에 society가 더한 항목이다. **리허설이 G1보다 먼저 돌아서**
+// 이것만 실상대에서 확인된 적이 없다(7차 질의서 Q7-1). 재시도로 크레딧이
+// 실제로 나가는 상대는 ethos뿐이므로 ethos로 본다
+const ETHOS = 'ethos.chofam.ans'
+if (agents.includes(ETHOS)) {
+  const utterance = '멱등 확인용 발화입니다'
+  const send = (): Promise<{ status: number; body: Record<string, unknown> }> =>
+    json('POST', `/channels/${channelId}/consults`, { token, payload: { ansName: ETHOS, utterance } })
+
+  const first = await send()
+  const again = await send()
+  const detail = (result: { status: number; body: Record<string, unknown> }): string =>
+    String(result.body['taskId'] ?? result.body['error'] ?? result.status)
+
+  record(
+    '④ 같은 발화 재전송 = 같은 세션 (G1)',
+    first.status === 201 && again.status === 201 && first.body['taskId'] === again.body['taskId'],
+    `${detail(first)} / ${detail(again)}`,
+  )
+}
+
 // ── ② Outbox → terra ─────────────────────────────────────────────────────
 // 발신할 이벤트를 만든다 — Draft→Recruiting은 M1 무판정 전이이고
 // society.party.transition이 M1 발신 2종의 하나다. 전이 없이 drain하면
