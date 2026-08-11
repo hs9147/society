@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { pool, transaction } from './db.js'
 import { DomainError } from './errors.js'
-import { enqueue } from './outbox.js'
-import { pid } from './pseudonym.js'
 
 /**
  * S-10 Contract Registry · Reputation — **종전 범위**.
@@ -112,13 +110,8 @@ export const submitEvaluation = async (
         throw error
       })
 
-    await enqueue(client, 'society.evaluation.completed', pid('party', partyId), {
-      partyPid: pid('party', partyId),
-      evaluatorPid: pid('participant', evaluatorRef),
-      subjectPid: pid('participant', subjectRef),
-      score,
-    })
-
+    // 여기서 발신하지 않는다 — terra 계약이 집계 형태이고 참여자 ID를 받지 않는다.
+    // `Evaluating → Settling`에서 파티 단위 1건으로 나간다 (party.ts)
     return id
   })
 

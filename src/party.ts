@@ -217,6 +217,36 @@ const runGate = async (partyId: string, to: PartyState): Promise<void> => {
   throw new DomainError(`정책 게이트가 전이를 막았다 — ${reasons}`, 409)
 }
 
+/**
+ * `Evaluating → Settling`에 붙는 평가 집계 1건.
+ *
+ * 종전에는 `submitEvaluation`이 제출마다 `evaluatorPid`·`subjectPid`·`score`를 실어
+ * 보냈는데, terra 계약은 **집계 형태이고 참여자 ID를 아예 받지 않는다**(terra 2차 답변
+ * R-1). 허용되지 않은 키를 보내고 필수 키를 빠뜨려 **모든 평가 이벤트가 거부되고 있었다.**
+ *
+ * `expectedCount`는 **평가해야 할 사람 수**다 — 역할 보유자 n명이면 n이고,
+ * 상호평가가 성립하지 않는 n<2에서는 0이다. 참여율은 파티별 비율의 평균이 아니라
+ * 합의 비이므로(terra `evaluation.participation_rate`) 0인 파티가 비율을 흔들지 않는다.
+ */
+const enqueueEvaluationSummary = async (client: PoolClient, partyId: string): Promise<void> => {
+  const { rows } = await client.query<{ score: number; evaluator_ref: string }>(
+    'select score, evaluator_ref from evaluation where party_id = $1 order by score',
+    [partyId],
+  )
+  const { rows: holders } = await client.query<{ count: string }>(
+    'select count(*) as count from party_role where party_id = $1 and filled_by is not null',
+    [partyId],
+  )
+  const holderCount = Number(holders[0]?.count ?? 0)
+
+  await enqueue(client, 'society.evaluation.completed', pid('party', partyId), {
+    partyPid: pid('party', partyId),
+    scores: rows.map((row) => row.score),
+    evaluatorCount: new Set(rows.map((row) => row.evaluator_ref)).size,
+    expectedCount: holderCount < 2 ? 0 : holderCount,
+  })
+}
+
 export const transition = async (
   partyId: string,
   to: PartyState,
@@ -269,6 +299,12 @@ export const transition = async (
       roleCount: Number(rows[0]?.role_count ?? 0),
       evidenceAttached: evidence !== undefined,
     })
+
+    // 평가는 닫힐 때 한 번 집계로 나간다 — 제출마다가 아니다.
+    // terra 계약이 집계 형태이고 평가자·피평가자 ID를 받지 않는다(terra 2차 답변 R-1)
+    if (from === 'Evaluating' && to === 'Settling') {
+      await enqueueEvaluationSummary(client, partyId)
+    }
 
     return { from, to }
   })

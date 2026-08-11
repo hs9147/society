@@ -200,3 +200,46 @@ G-7 ✅  →  ①-3 원장 이관(ethos·society)  →  고용 과금 신설
 | **`①-3`** | ethos 세션 시작이 **society 원장에서** 차감되고 파티 잔고가 `SESSION_COST`만큼 준다. **ethos에 남은 잔고 컬럼이 없다.** 원장은 추가 전용이라 **`purchase` lot·12개월 만료·`refund`/`expire` 이관 절차부터 합의한다** |
 | **`G-8`** | C2·C3·C4에서 자문을 열면 **차감 대상 파티가 응답에 명시**되고 **남의 파티를 지정하면 거부**된다. 규칙: ①채널 파티 ②없으면 발의자 명시, 미명시는 솔로 ③역할 보유자 검증 |
 | **고용 과금** | 계약 단가만큼 파티 잔고가 줄고 **모자라면 고용이 시작되지 않는다** |
+
+### 5.2.1 고침 — 평가는 닫힐 때 집계 1건으로 나간다
+
+`submitEvaluation`의 발신을 지우고 **`Evaluating → Settling` 전이에** 붙였다.
+
+| | |
+|---|---|
+| 형태 | `{ partyPid, scores, evaluatorCount, expectedCount }` — terra 허용 키 전부이자 필수 키 전부 |
+| `expectedCount` | **평가해야 할 사람 수**(역할 보유자 n). **상호평가가 성립하지 않는 n<2에서는 0**이다. terra `evaluation.participation_rate`가 **합의 비**라 0인 파티는 비율을 흔들지 않는다 — **솔로 파티가 참여율을 깎지 않는다** |
+| 검증 | 제출만으로는 0건, 전이 뒤 정확히 1건. **참여자 가명이 실리지 않는 것도 함께 본다** |
+
+**낡은 테스트가 결함을 지키고 있었다** — *"발행되고 실명이 실리지 않는다"*가 `evaluatorPid`·`subjectPid`를 **기대값으로** 못박고 있었다. **실명이 아니라 가명이면 된다고 읽은 것이 잘못이고, terra는 참여자 축 자체를 받지 않는다.**
+
+### 5.2.2 나머지 이벤트 대조 — **`agent.consult`가 둘 어긋난다**
+
+| 이벤트 | 판정 |
+|---|---|
+| `society.party.transition` | ✅ 일치 |
+| `society.party.membership`(joined·left) | ✅ 일치 |
+| `society.evaluation.completed` | ✅ **위에서 고침** |
+| **`society.agent.consult`** | ❌ **둘 어긋난다 — 아래** |
+| `society.recruitment` | **society가 발신하지 않는다.** 위반은 아니나 terra 지표가 서지 않는다 |
+
+#### ① `consultedAt` — **terra가 `whitelist/1.2`를 아직 내지 않았다**
+
+society는 `data.consultedAt`을 싣는데(`25ba3ca`) terra `whitelist.ts`는 **`WHITELIST_VERSION = 'whitelist/1.1'`**이고 `agent.consult`에 그 칸이 없다.
+
+**약속은 terra 쪽에 있다** — [terra 3차 답변](https://github.com/hs9147/terra/blob/main/docs/work-order-answer-3.md): *"`consultedAt`은 **필드 추가이므로 화이트리스트 개정이다** … (→ `whitelist/1.2`)"*, 그리고 후속 표가 **`whitelist/1.2` 게시 시점을 *"consult 발신 구현 전"*으로 적었다.** **society는 발신을 구현했고 terra는 아직 내지 않았다.**
+
+**terra 자기 문서 안에서도 갈라져 있다** — `catalog.ts`가 *"자문 시각은 `whitelist/1.2`의 `consultedAt`으로 들어온다"*고 적는데 `whitelist.ts`는 1.1이다.
+
+#### ② `subject` — **C1에서 싣는데 terra는 금지한다**
+
+| | |
+|---|---|
+| society | `row.party_id ? pid('party', row.party_id) : null` — **C1이면 파티 subject를 싣는다** |
+| terra | `subject: 'forbidden'` · 근거 주석: *"파티에 속하지 않는 채널에서도 발생하므로 subject가 금지다"* |
+
+→ **C1 자문은 전부 `SUBJECT_RULE`로 거부된다.**
+
+**이것은 한쪽의 미이행이 아니라 합의가 없는 지점이다.** terra는 *"없을 수 있으므로 금지"*로 갔고 society는 *"있으면 싣는다"*로 갔다. **CloudEvents `subject`는 선택 필드이므로 "있으면 싣는다"도 성립한다.** 둘 중 하나로 정해야 한다 — **터라 2차 답변 R-3의 *"'선택'은 없다"*가 이 자리에도 적용되는지가 질문이다.**
+
+→ **`agent.consult` 두 건은 society 단독으로 닫을 수 없다. terra에 질의한다.** 그 전까지 **자문 이벤트는 terra에 도달하지 않는다** — IR-1 리허설이 Outbox 저장까지만 확인했고 `agent.consult`는 발신되지 않았기 때문에 드러나지 않았다.
