@@ -691,7 +691,13 @@ export const judgeConsults = async (now = Date.now()): Promise<number> => {
       await enqueue(
         client,
         'society.agent.consult',
-        row.party_id ? pid('party', row.party_id) : null,
+        // **파티가 있어도 싣지 않는다** (`X-1`). terra 규격이 이 유형에
+        // `subject: forbidden`이고 근거는 *"파티에 속하지 않는 채널에서도
+        // 발생하므로"*다. 있을 때만 싣던 종전 처리로는 **C1 자문이 전부
+        // 거부되면서 society 쪽에서는 성공으로 보였다.**
+        // 파티는 잃지 않는다 — 자문 지표는 채널 종류로 나뉘고, 파티를 축으로
+        // 쓰는 지표가 이 유형에 없다는 것이 terra의 판단이다 (6차 답변 T②)
+        null,
         {
           channelKind: row.kind,
           agentId: row.agent_id,

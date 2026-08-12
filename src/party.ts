@@ -151,7 +151,23 @@ export const fillRole = async (
     })
   })
 
-export const confirm = async (partyId: string, participantRef: string): Promise<void> =>
+/**
+ * `D-9` 체결 확인 — 채널 내 참여자별 명시적 확인이다.
+ *
+ * **`contractId`를 주면 그 계약에 대한 확인이고, 없으면 파티 단위 확인이다**
+ * (9차 답변 `Q9-3` ⓐ). 종전에는 후자뿐이라 사람당 파티당 한 번이고 영구여서,
+ * 그것을 고용이 보면 *"이 계약을 확인했는가"*가 아니라 **"언젠가 무언가를
+ * 확인했는가"**가 됐다.
+ *
+ * **`Contracting → Executing` 게이트는 파티 단위 확인을 그대로 본다.** 그 전이가
+ * 계약 등록을 요구해야 하는지는 정해지지 않았고, 여기서 바꾸면 코드가 그것을
+ * 먼저 주장하는 셈이다.
+ */
+export const confirm = async (
+  partyId: string,
+  participantRef: string,
+  contractId?: string,
+): Promise<void> =>
   transaction(async (client) => {
     const party = await loadParty(client, partyId)
     if (party.state !== 'Contracting') {
@@ -164,12 +180,25 @@ export const confirm = async (partyId: string, participantRef: string): Promise<
     )
     if (rowCount === 0) throw new DomainError('역할 보유자가 아니다', 403)
 
+    if (contractId) {
+      const { rowCount: found } = await client.query(
+        'select 1 from contract_ref where id = $1 and party_id = $2',
+        [contractId, partyId],
+      )
+      if (found === 0) throw new DomainError('그 파티의 계약이 아니다', 400)
+    }
+
     await client.query(
-      `insert into party_confirmation (party_id, participant_ref) values ($1, $2)
-       on conflict do nothing`,
-      [partyId, participantRef],
+      `insert into party_confirmation (party_id, participant_ref, contract_id)
+       values ($1, $2, $3) on conflict do nothing`,
+      [partyId, participantRef, contractId ?? null],
     )
-    await appendSystemMessage(client, party.channelId, 'transition', `${participantRef} 체결 확인`)
+    await appendSystemMessage(
+      client,
+      party.channelId,
+      'transition',
+      contractId ? `${participantRef} 계약 ${contractId} 확인` : `${participantRef} 체결 확인`,
+    )
   })
 
 const assertGuard = async (
@@ -194,6 +223,7 @@ const assertGuard = async (
          from party_role r
     left join party_confirmation c
            on c.party_id = r.party_id and c.participant_ref = r.filled_by
+          and c.contract_id is null
         where r.party_id = $1 and c.participant_ref is null`,
       [partyId],
     )

@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ALLOWED_TRANSITIONS, type PartyState } from '../src/party.js'
-import { EVENT_TYPES, M1_EMITTED } from '../src/outbox.js'
+import { EVENT_TYPES, M1_EMITTED, SUBJECT_RULE } from '../src/outbox.js'
 import { buildTransitionIntents } from '../src/ui-intent.js'
 import { uuidv5 } from '../src/uuidv5.js'
 import { uuidv7 } from '../src/uuidv7.js'
@@ -69,6 +69,19 @@ test('계약은 5종, M1 발신은 2종이며 모두 society. 접두를 갖는�
 
   assert.deepEqual(M1_EMITTED, ['society.party.transition', 'society.party.membership'])
   for (const type of M1_EMITTED) assert.ok(EVENT_TYPES.includes(type))
+})
+
+test('subject 판정표가 계약 5종을 빠짐없이 덮는다 (X-1 · R8)', () => {
+  // 유형이 늘면 여기서 먼저 걸린다 — 판정을 안 적은 유형이 나가면 terra가
+  // 조용히 버리고 society는 성공으로 읽는다. 그것이 X-1이 난 방식이다
+  assert.deepEqual(Object.keys(SUBJECT_RULE).sort(), [...EVENT_TYPES].sort())
+
+  // 자문만 금지다. 근거는 "파티에 속하지 않는 채널에서도 발생하므로"이며,
+  // **있을 때만 싣는 것**은 규격이 허용하지 않는다
+  assert.equal(SUBJECT_RULE['society.agent.consult'], 'forbidden')
+  for (const type of EVENT_TYPES) {
+    if (type !== 'society.agent.consult') assert.equal(SUBJECT_RULE[type], 'party')
+  }
 })
 
 test('고위험 전이만 검증된 표현으로 제한된다', () => {

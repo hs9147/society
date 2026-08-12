@@ -19,16 +19,23 @@ export type ContractView = {
   documentHash: string
   /** 고용 단가(크레딧). 계약의 필수 항목이나 종전 계약에는 없다 */
   unitPrice: number | null
+  /** 이 계약이 들이는 에이전트. `null`이면 파티 자신의 계약이다 */
+  agentRef: string | null
   /** D-9의 확인 기록에서 읽는다 — 서명 상태를 따로 저장하지 않는다 */
   confirmedBy: string[]
   pending: string[]
 }
 
+/**
+ * **값은 카드에서 읽는 것이 아니라 합의한 것이다** (카드 규격 v1.6 정정).
+ * 결정하는 쪽은 파티와 에이전트이고 society는 기록하고 집행한다.
+ */
 export const registerContract = async (
   partyId: string,
   documentRef: string,
   documentHash: string,
   unitPrice?: number,
+  agentRef?: string,
 ): Promise<string> => {
   const id = randomUUID()
   const { rowCount } = await pool.query('select 1 from party where id = $1', [partyId])
@@ -38,9 +45,9 @@ export const registerContract = async (
   }
 
   await pool.query(
-    `insert into contract_ref (id, party_id, document_ref, document_hash, unit_price)
-     values ($1, $2, $3, $4, $5)`,
-    [id, partyId, documentRef, documentHash, unitPrice ?? null],
+    `insert into contract_ref (id, party_id, document_ref, document_hash, unit_price, agent_ref)
+     values ($1, $2, $3, $4, $5, $6)`,
+    [id, partyId, documentRef, documentHash, unitPrice ?? null, agentRef ?? null],
   )
   return id
 }
@@ -54,24 +61,29 @@ export type Employment = { id: string; partyId: string; agentRef: string; charge
  * 고용 기록과 차감이 **같은 트랜잭션**이다. 나누면 잔고가 없는데 고용이
  * 열려 있거나 그 반대인 상태가 생긴다.
  *
- * **누가 들일 수 있는가는 `D-18`이고 아직 열려 있다.** 그때까지 **역할
- * 보유자**로 둔다 — 파티의 비용을 쓰는 일이므로 파티에 속한 사람이라는 것이
- * 가장 좁은 가정이다. `D-18`이 정해지면 이 한 줄이 Policy Gate 호출로 바뀐다.
+ * **고용 개시는 계약 확인의 실행이다**(9차 답변 `Q9-3` ①). `D-9`가 확인 기록을
+ * 계약의 정본으로 정했고 계약에 단가가 적혀 있으므로, **전원이 그 계약을
+ * 확인했다면 얼마를 쓸지에 이미 동의한 것이다.** 새 승인을 또 요구하면 계약
+ * 확인이 아무 뜻도 갖지 않는다.
+ *
+ * **에이전트는 계약에서 나온다** — 부르는 쪽이 따로 주지 않는다. 주게 두면
+ * 전원이 확인한 계약 하나로 아무도 확인하지 않은 에이전트를 들일 수 있다.
  */
 export const hire = async (
   partyId: string,
-  agentRef: string,
   contractId: string,
   actorRef: string,
 ): Promise<Employment> =>
   transaction(async (client) => {
-    const { rows } = await client.query<{ party_id: string; unit_price: number | null }>(
-      'select party_id, unit_price from contract_ref where id = $1',
-      [contractId],
-    )
+    const { rows } = await client.query<{
+      party_id: string
+      unit_price: number | null
+      agent_ref: string | null
+    }>('select party_id, unit_price, agent_ref from contract_ref where id = $1', [contractId])
     const contract = rows[0]
     if (!contract) throw new DomainError('계약이 없다', 404)
     if (contract.party_id !== partyId) throw new DomainError('그 파티의 계약이 아니다', 400)
+    if (!contract.agent_ref) throw new DomainError('고용 계약이 아니다 — 에이전트가 없다', 400)
     // 값이 없는 채로 고용이 열리면 얼마를 받기로 했는지가 사후에 정해진다
     if (contract.unit_price === null) {
       throw new DomainError('계약에 단가가 없다 — 단가는 계약의 필수 항목이다', 409)
@@ -83,6 +95,21 @@ export const hire = async (
     )
     if (rowCount === 0) throw new DomainError('그 파티의 역할 보유자가 아니다', 403)
 
+    // **그 계약을 확인하지 않은 역할 보유자가 있으면 열지 않는다.** 파티 단위
+    // 확인으로는 이것을 못 본다 — 그것은 "언젠가 무언가를 확인했는가"다
+    const { rows: pending } = await client.query<{ count: string }>(
+      `select count(*) as count
+         from party_role r
+    left join party_confirmation c
+           on c.party_id = r.party_id and c.participant_ref = r.filled_by
+          and c.contract_id = $2
+        where r.party_id = $1 and r.filled_by is not null and c.participant_ref is null`,
+      [partyId, contractId],
+    )
+    if (Number(pending[0]?.count) > 0) {
+      throw new DomainError('그 계약을 확인하지 않은 역할 보유자가 있다', 409)
+    }
+
     // 끝난 파티에는 새 비용을 붙이지 않는다 (8차 답변 Q8-4 ③)
     await assertSpendable(client, partyId)
 
@@ -91,7 +118,7 @@ export const hire = async (
       .query(
         `insert into employment (id, party_id, agent_ref, contract_id, unit_price, started_by)
          values ($1, $2, $3, $4, $5, $6)`,
-        [id, partyId, agentRef, contractId, contract.unit_price, actorRef],
+        [id, partyId, contract.agent_ref, contractId, contract.unit_price, actorRef],
       )
       .catch((error: { code?: string }) => {
         if (error.code === '23505') throw new DomainError('이미 고용된 계약이다', 409)
@@ -102,7 +129,7 @@ export const hire = async (
     const { charged } = await spend(client, partyId, contract.unit_price, {
       reason: `employment:${id}`,
     })
-    return { id, partyId, agentRef, charged }
+    return { id, partyId, agentRef: contract.agent_ref, charged }
   })
 
 export const listContracts = async (partyId: string): Promise<ContractView[]> => {
@@ -111,34 +138,46 @@ export const listContracts = async (partyId: string): Promise<ContractView[]> =>
     document_ref: string
     document_hash: string
     unit_price: number | null
+    agent_ref: string | null
   }>(
-    `select id, document_ref, document_hash, unit_price
+    `select id, document_ref, document_hash, unit_price, agent_ref
        from contract_ref where party_id = $1 order by created_at, id`,
     [partyId],
   )
 
-  // 서명 상태를 계산한다. 정본은 party_confirmation이다 (D-9)
+  // **계약마다 센다.** 종전에는 파티당 한 번 계산해 모든 계약에 붙였고, 그래서
+  // 첫 계약을 확인하면 **두 번째 계약도 전원이 확인한 것으로 보였다** — 서명
+  // 상태를 묻는 화면이 거짓을 답했다 (9차 답변 §4.3)
   const holders = await pool.query<{ filled_by: string }>(
     'select filled_by from party_role where party_id = $1 and filled_by is not null',
     [partyId],
   )
-  const confirmations = await pool.query<{ participant_ref: string }>(
-    'select participant_ref from party_confirmation where party_id = $1',
+  const confirmations = await pool.query<{ participant_ref: string; contract_id: string | null }>(
+    'select participant_ref, contract_id from party_confirmation where party_id = $1',
     [partyId],
   )
 
-  const confirmed = new Set(confirmations.rows.map((row) => row.participant_ref))
-  const confirmedBy = holders.rows.map((row) => row.filled_by).filter((ref) => confirmed.has(ref))
-  const pending = holders.rows.map((row) => row.filled_by).filter((ref) => !confirmed.has(ref))
+  const byContract = new Map<string, Set<string>>()
+  for (const row of confirmations.rows) {
+    if (!row.contract_id) continue
+    const seen = byContract.get(row.contract_id) ?? new Set<string>()
+    seen.add(row.participant_ref)
+    byContract.set(row.contract_id, seen)
+  }
 
-  return contracts.rows.map((row) => ({
-    id: row.id,
-    documentRef: row.document_ref,
-    documentHash: row.document_hash,
-    unitPrice: row.unit_price === null ? null : Number(row.unit_price),
-    confirmedBy,
-    pending,
-  }))
+  return contracts.rows.map((row) => {
+    const confirmed = byContract.get(row.id) ?? new Set<string>()
+    const refs = holders.rows.map((holder) => holder.filled_by)
+    return {
+      id: row.id,
+      documentRef: row.document_ref,
+      documentHash: row.document_hash,
+      unitPrice: row.unit_price === null ? null : Number(row.unit_price),
+      agentRef: row.agent_ref,
+      confirmedBy: refs.filter((ref) => confirmed.has(ref)),
+      pending: refs.filter((ref) => !confirmed.has(ref)),
+    }
+  })
 }
 
 /**

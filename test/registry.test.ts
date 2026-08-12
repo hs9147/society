@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
@@ -91,11 +92,14 @@ test('계약은 참조·해시만 등록되고 서명 상태는 D-9 확인에서
   assert.deepEqual(before[0]?.confirmedBy, [])
   assert.equal(before[0]?.pending.length, 2)
 
-  // 확인은 D-9 경로로만 들어온다 — 계약에 별도 서명 테이블을 두지 않았다
+  // 확인은 D-9 경로로만 들어온다 — 계약에 별도 서명 테이블을 두지 않았다.
+  // **계약을 지목한다** — 파티 단위 확인은 그 계약을 확인한 것이 아니다 (Q9-3 ⓐ)
+  const contractId = (created.json() as { id: string }).id
   await app.inject({
     method: 'POST',
     url: `/parties/${partyId}/confirmations`,
     headers: lead().auth,
+    payload: { contractId },
   })
 
   const after = (
@@ -104,6 +108,22 @@ test('계약은 참조·해시만 등록되고 서명 상태는 D-9 확인에서
 
   assert.deepEqual(after[0]?.confirmedBy, [lead().participantId])
   assert.equal(after[0]?.pending.length, 1)
+
+  // **두 번째 계약은 아무도 확인하지 않았다.** 종전에는 파티당 한 번 계산해
+  // 모든 계약에 붙였고, 그래서 여기서 전원이 확인한 것으로 보였다 (9차 답변 §4.3)
+  await app.inject({
+    method: 'POST',
+    url: `/parties/${partyId}/contracts`,
+    headers: lead().auth,
+    payload: { document: { ref: 'a_guild://contracts/10', hash: 'sha256:3c4d' } },
+  })
+  const both = (
+    await app.inject({ method: 'GET', url: `/parties/${partyId}/contracts` })
+  ).json() as { confirmedBy: string[]; pending: string[] }[]
+
+  assert.equal(both.length, 2)
+  assert.deepEqual(both[1]?.confirmedBy, [], '확인하지 않은 계약이 확인된 것으로 나온다')
+  assert.equal(both[1]?.pending.length, 2)
 })
 
 test('계약 문서에 원본 바이트를 담을 자리가 없다', async () => {
@@ -124,7 +144,7 @@ test('계약 문서에 원본 바이트를 담을 자리가 없다', async () =>
   // 담을 자리인가"를 한 번 보게 된다. unit_price는 고용 단가(크레딧)다
   assert.deepEqual(
     rows.map((row) => row.column_name).sort(),
-    ['created_at', 'document_hash', 'document_ref', 'id', 'party_id', 'unit_price'],
+    ['agent_ref', 'created_at', 'document_hash', 'document_ref', 'id', 'party_id', 'unit_price'],
   )
 })
 
@@ -268,17 +288,18 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
       method: 'POST',
       url: '/participants',
       headers: operatorAuth(),
+      // ANS 이름은 유일하다 — 반복 실행에 걸리지 않게 실행마다 다르게 둔다
       payload: {
         kind: 'agent',
-        displayName: 'hire.chofam.ans',
-        ansName: 'hire.chofam.ans',
+        displayName: 'hire',
+        ansName: `hire-${randomUUID()}.chofam.ans`,
         trustTier: 'domain',
       },
     })
   ).json() as { id: string }
 
-  const contractWith = async (unitPrice?: number): Promise<string> =>
-    (
+  const contractWith = async (unitPrice?: number): Promise<string> => {
+    const id = (
       (
         await app.inject({
           method: 'POST',
@@ -286,18 +307,30 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
           headers: lead().auth,
           payload: {
             document: { ref: `a_guild://contracts/${unitPrice ?? 'none'}`, hash: 'sha256:99' },
+            agentRef: agent.id,
             ...(unitPrice === undefined ? {} : { unitPrice }),
           },
         })
       ).json() as { id: string }
     ).id
+    // 역할 보유자 전원이 그 계약을 확인한다 — 고용은 그 확인의 실행이다 (Q9-3 ①)
+    for (const index of [0, 1]) {
+      await app.inject({
+        method: 'POST',
+        url: `/parties/${partyId}/confirmations`,
+        headers: (members[index] as Actor).auth,
+        payload: { contractId: id },
+      })
+    }
+    return id
+  }
 
   const hire = async (contractId: string, actor: Actor = lead()) =>
     app.inject({
       method: 'POST',
       url: `/parties/${partyId}/employments`,
       headers: actor.auth,
-      payload: { agentRef: agent.id, contractId },
+      payload: { contractId },
     })
 
   // 단가 없는 계약으로는 열리지 않는다 — 얼마를 받기로 했는지가 사후에 정해진다
@@ -333,6 +366,24 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
   // 역할 보유자가 아니면 남의 파티 비용을 쓸 수 없다 (D-18 전까지의 가장 좁은 가정)
   const outsider = members[5] as Actor
   assert.equal((await hire(await contractWith(1), outsider)).statusCode, 403)
+
+  // **확인하지 않은 계약으로는 열리지 않는다.** 파티 단위 확인은 그 계약의
+  // 확인이 아니다 — 그것으로 막으면 막는 시늉이 된다 (9차 답변 Q9-3 ⓐ)
+  const unconfirmed = (
+    (
+      await app.inject({
+        method: 'POST',
+        url: `/parties/${partyId}/contracts`,
+        headers: lead().auth,
+        payload: {
+          document: { ref: 'a_guild://contracts/unconfirmed', hash: 'sha256:77' },
+          agentRef: agent.id,
+          unitPrice: 1,
+        },
+      })
+    ).json() as { id: string }
+  ).id
+  assert.equal((await hire(unconfirmed)).statusCode, 409)
 })
 
 test('Q8-4 — 끝난 파티에는 새 비용을 붙이지 않는다', async () => {
@@ -343,7 +394,11 @@ test('Q8-4 — 끝난 파티에는 새 비용을 붙이지 않는다', async () 
         method: 'POST',
         url: `/parties/${partyId}/contracts`,
         headers: lead().auth,
-        payload: { document: { ref: 'a_guild://contracts/end', hash: 'sha256:aa' }, unitPrice: 1 },
+        payload: {
+          document: { ref: 'a_guild://contracts/end', hash: 'sha256:aa' },
+          unitPrice: 1,
+          agentRef: (members[1] as Actor).participantId,
+        },
       })
     ).json() as { id: string }
   ).id
@@ -371,7 +426,7 @@ test('Q8-4 — 끝난 파티에는 새 비용을 붙이지 않는다', async () 
     method: 'POST',
     url: `/parties/${partyId}/employments`,
     headers: lead().auth,
-    payload: { agentRef: (members[1] as Actor).participantId, contractId },
+    payload: { contractId },
   })
   assert.equal(hired.statusCode, 409)
 })
