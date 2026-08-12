@@ -18,11 +18,14 @@ import { pid } from './pseudonym.js'
  * 가격표. **society가 가진다** — 부르는 쪽이 값을 정하면 원장이 자기가 모르는
  * 금액을 찍는다(IR-2 계약).
  *
- * **값은 가정이다.** ethos가 지금 쓰는 값을 인용된 자료에서 읽었다 — 리허설
- * 실측이 `quick` 세션에 `-1`이었고, 크레딧 부족 오류 문안이 *"깊은 결정 5"*다.
- * **계약으로 확인받은 숫자가 아니다.** 틀리면 이 표만 고친다.
+ * ethos `credit.service.ts`의 `SESSION_COST`를 그대로 옮긴 값이다
+ * ([8차 답변 Q8-1](../docs/work-order-answer-8.md)). **틀렸던 것은 값이 아니라
+ * 어휘였다** — `family`가 빠져 있어 가장 비싼 모드가 통째로 막혀 있었다.
+ *
+ * **가격표가 이리로 오면 ethos의 상수는 지운다**(`R8` ①) — 두 곳이 같은 사실을
+ * 말하면 반드시 어긋난다. 어휘가 늘면 아래 `costOf`가 `400`으로 잡는다(`R8` ②).
  */
-export const SESSION_COST: Record<string, number> = { quick: 1, deep: 5 }
+export const SESSION_COST: Record<string, number> = { quick: 1, deep: 5, family: 20 }
 
 /** 발행 크레딧의 수명. chofam은 수량만 주므로 만료는 여기서 붙는다 */
 export const LOT_LIFETIME_MONTHS = 12
@@ -237,7 +240,22 @@ export const consume = async (input: ConsumeInput): Promise<ConsumeResult> => {
 
 export type RefundReason = 'safety_halt' | 'session_creation_failed'
 
-export type RefundResult = { partyId: string; restored: number; replayed: boolean }
+export type RefundResult = {
+  partyId: string
+  restored: number
+  /**
+   * 되돌아갔으나 그 lot이 이미 만료되어 **쓸 수 없는 몫** (8차 답변 Q8-2).
+   *
+   * **결과 자체는 옳다** — 차감이 아예 없었어도 그 크레딧은 같은 날 만료됐을
+   * 것이므로, 만료된 lot으로의 환원은 *"차감이 없었을 때와 같은 결과"*다.
+   * 만료일을 되살리는 쪽이 오히려 차감했다는 이유로 면제를 주는 것이 된다.
+   *
+   * **다만 조용하면 안 된다.** `restored`만 답하면 부르는 쪽은 사용자에게
+   * "돌려받았다"고만 말하게 되고 그것은 사실과 다르다.
+   */
+  unusable: number
+  replayed: boolean
+}
 
 /**
  * `S-2` 환원 — **금액을 받지 않는다.**
@@ -253,8 +271,11 @@ export const refund = async (sessionId: string, reason: RefundReason): Promise<R
       lot_id: string
       kind: string
       amount: string
+      expired: boolean
     }>(
-      'select party_id, lot_id, kind, amount from credit_entry where session_id = $1',
+      `select e.party_id, e.lot_id, e.kind, e.amount, l.expires_at <= now() as expired
+         from credit_entry e join credit_lot l on l.id = e.lot_id
+        where e.session_id = $1`,
       [sessionId],
     )
     if (rows.length === 0) throw new DomainError('그 세션의 차감이 없다', 404)
@@ -263,25 +284,32 @@ export const refund = async (sessionId: string, reason: RefundReason): Promise<R
     await client.query('select 1 from party where id = $1 for update', [partyId])
 
     // lot마다 아직 안 돌아간 만큼만 되돌린다. 두 번 청해도 두 번 돌아가지 않는다
-    const outstanding = new Map<string, number>()
+    const outstanding = new Map<string, { amount: number; expired: boolean }>()
     for (const row of rows) {
       const signed = row.kind === 'consume' ? Number(row.amount) : -Number(row.amount)
-      outstanding.set(row.lot_id, (outstanding.get(row.lot_id) ?? 0) + signed)
+      const seen = outstanding.get(row.lot_id)
+      outstanding.set(row.lot_id, {
+        amount: (seen?.amount ?? 0) + signed,
+        expired: row.expired,
+      })
     }
 
     let restored = 0
-    for (const [lotId, amount] of outstanding) {
-      if (amount <= 0) continue
+    let unusable = 0
+    for (const [lotId, lot] of outstanding) {
+      if (lot.amount <= 0) continue
       await client.query(
         `insert into credit_entry
            (id, party_id, lot_id, kind, amount, session_id, reason)
          values ($1, $2, $3, 'refund', $4, $5, $6)`,
-        [randomUUID(), partyId, lotId, amount, sessionId, reason],
+        [randomUUID(), partyId, lotId, lot.amount, sessionId, reason],
       )
-      restored += amount
+      restored += lot.amount
+      // 되돌아간 자리가 이미 죽어 있다. 부르는 쪽이 이것을 사용자에게 전한다
+      if (lot.expired) unusable += lot.amount
     }
 
-    return { partyId, restored, replayed: restored === 0 }
+    return { partyId, restored, unusable, replayed: restored === 0 }
   })
 
 export type GrantResult = { partyId: string; lotId: string; expiresAt: Date }

@@ -73,25 +73,36 @@ export const SOLO_ROLE_KEY = 'solo'
  * 선다. **파티가 유일한 크레딧 잔고 소유자이자 소비 주체이므로 파티 없는 참여자는
  * 잔고를 둘 자리가 없다.**
  *
- * 상태를 `Recruiting`으로 두는 것은 **가정이다**(`IR-R1`). `fillRole`이 그 상태를
- * 요구하고, 다중 소속이 확정됐으므로 솔로 파티가 그대로 다인 파티로 자라나는 것이
- * 자연스럽다. **개인 파티가 `Completed`로 끝나면 어떻게 되는지는 정해지지 않았다.**
+ * **`Draft`에서 시작해 `Recruiting`으로 전이를 태운다**(8차 답변 Q8-3). 종전에는
+ * `Recruiting`으로 바로 태어나 **terra가 이 파티의 존재를 볼 길이 없었다** —
+ * 전이가 없으니 `society.party.transition`도 없고, 나중의 전이는 terra가 한 번도
+ * 본 적 없는 `partyPid`로 도착한다. 전이를 태우면 **계약을 하나도 안 바꾸고**
+ * 파티의 존재가 관측된다.
  *
- * 이벤트를 내지 않는다 — `society.party.membership`의 `reason`은
- * `selected`·`withdrew`·`expired` 셋뿐이고 등록에 해당하는 값이 없다.
+ * **`membership`은 여전히 못 낸다** — `reason` 열거가 `selected`·`withdrew`·
+ * `expired` 셋뿐이라 등록에 해당하는 값이 없다. `whitelist/1.3`의 `registered`가
+ * 오면 그때 낸다. 그때까지 `participant.inflow`는 빈다.
  */
 export const createSoloParty = async (
   client: PoolClient,
   participantRef: string,
 ): Promise<string> => {
   const partyId = randomUUID()
-  await client.query("insert into party (id, state) values ($1, 'Recruiting')", [partyId])
+  await client.query("insert into party (id, state) values ($1, 'Draft')", [partyId])
   await client.query(
     'insert into party_role (party_id, role_key, filled_by) values ($1, $2, $3)',
     [partyId, SOLO_ROLE_KEY, participantRef],
   )
   const channelId = await openChannel('C1', client, partyId)
   await joinChannel(channelId, 'person', participantRef, client)
+
+  // 게이트도 같은 트랜잭션에서 돈다. 전이 밖에서 돌리는 이유(판정 기록이 롤백에
+  // 함께 사라지는 것)가 여기서는 걸리지 않는다 — 거부되면 파티 자체가 안 생기므로
+  // 남길 판정 대상이 없다. 게이트가 보는 사실(역할·채널)은 바로 위에서 만들었다
+  const decision = await evaluateTransition(client, partyId, 'Draft', 'Recruiting')
+  if (!decision.allowed) throw new DomainError('솔로 파티가 게이트를 통과하지 못했다', 500)
+  await applyTransition(client, partyId, 'Recruiting', participantRef)
+
   return partyId
 }
 
@@ -193,6 +204,48 @@ const assertGuard = async (
   if (from === 'Settling' && to === 'Completed' && !evidence) {
     throw new DomainError('정산 실행 확인 증적이 필요하다', 409)
   }
+
+  /**
+   * **개인 파티는 끝나지 않는다** (8차 답변 Q8-4).
+   *
+   * 솔로 파티가 곧 그 사람이므로, 종단 상태로 가면 **그 사람의 잔고가 갇힌다** —
+   * `ALLOWED_TRANSITIONS`의 종단 상태는 나가는 전이가 없어 **영구**이고, 푸는
+   * 방법은 스키마를 손대는 것뿐이다. **계정을 끝내는 경로는 파기(`S-3`)이지
+   * 파티 전이가 아니다.**
+   *
+   * 파티가 *"목표를 수행하는 활동 단위"*이고 개인은 지속하므로, 같은 표·같은
+   * FSM을 쓰되 끝나지 않는 것이 개인의 성질이다.
+   */
+  if (TERMINAL_STATES.includes(to)) {
+    const { rowCount } = await client.query(
+      'select 1 from party_role where party_id = $1 and role_key = $2',
+      [partyId, SOLO_ROLE_KEY],
+    )
+    if (rowCount) {
+      throw new DomainError('개인 파티는 종단 상태로 가지 않는다 — 계정 종료는 파기 경로다', 409)
+    }
+  }
+}
+
+/** 나가는 전이가 없는 상태. 여기 들어가면 되돌릴 수 없다 */
+export const TERMINAL_STATES: PartyState[] = ['Completed', 'Cancelled']
+
+/**
+ * **끝난 파티에는 새 비용을 붙이지 않는다** (8차 답변 Q8-4 ③).
+ *
+ * 정산이 끝난 뒤에 비용이 생기면 기여도 산식(`PB-2`)의 입력이 **사후에 바뀐다.**
+ * 부담 파티(`G-8`)와 고용이 같은 자리에서 이것을 본다.
+ */
+export const assertSpendable = async (client: PoolClient, partyId: string): Promise<void> => {
+  const { rows } = await client.query<{ state: PartyState }>(
+    'select state from party where id = $1',
+    [partyId],
+  )
+  const state = rows[0]?.state
+  if (!state) throw new DomainError('파티가 없다', 404)
+  if (TERMINAL_STATES.includes(state)) {
+    throw new DomainError(`${state} 파티에는 새 비용을 붙이지 않는다`, 409)
+  }
 }
 
 /**
@@ -272,15 +325,21 @@ const enqueueEvaluationSummary = async (
   )
 }
 
-export const transition = async (
+/**
+ * 전이의 트랜잭션 내부. **부르는 쪽이 트랜잭션을 준다.**
+ *
+ * 떼어 낸 이유는 솔로 파티가 `Draft`에서 태어나 등록과 같은 트랜잭션에서
+ * `Recruiting`으로 가야 하기 때문이다 — `transition()`은 자기 트랜잭션을 열고
+ * 게이트를 그 밖에서 돌리므로 아직 커밋되지 않은 파티를 보지 못한다.
+ */
+const applyTransition = async (
+  client: PoolClient,
   partyId: string,
   to: PartyState,
   actorRef: string,
   evidence?: Evidence,
 ): Promise<{ from: PartyState; to: PartyState }> => {
-  await runGate(partyId, to)
-
-  return transaction(async (client) => {
+  {
     const party = await loadParty(client, partyId)
     const from = party.state
 
@@ -332,7 +391,17 @@ export const transition = async (
     }
 
     return { from, to }
-  })
+  }
+}
+
+export const transition = async (
+  partyId: string,
+  to: PartyState,
+  actorRef: string,
+  evidence?: Evidence,
+): Promise<{ from: PartyState; to: PartyState }> => {
+  await runGate(partyId, to)
+  return transaction((client) => applyTransition(client, partyId, to, actorRef, evidence))
 }
 
 export type PartyView = {

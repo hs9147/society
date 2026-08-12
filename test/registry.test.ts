@@ -335,6 +335,47 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
   assert.equal((await hire(await contractWith(1), outsider)).statusCode, 403)
 })
 
+test('Q8-4 — 끝난 파티에는 새 비용을 붙이지 않는다', async () => {
+  const partyId = await partyWith(2, 'Evaluating')
+  const contractId = (
+    (
+      await app.inject({
+        method: 'POST',
+        url: `/parties/${partyId}/contracts`,
+        headers: lead().auth,
+        payload: { document: { ref: 'a_guild://contracts/end', hash: 'sha256:aa' }, unitPrice: 1 },
+      })
+    ).json() as { id: string }
+  ).id
+  await pool.query(
+    "insert into credit_lot (id, party_id, amount, expires_at) values (gen_random_uuid(), $1, 10, now() + interval '1 month')",
+    [partyId],
+  )
+
+  // 끝까지 몬다
+  for (const [to, evidence] of [
+    ['Settling', undefined],
+    ['Completed', { ref: 'bank://tx/1', hash: 'sha256:bb' }],
+  ] as const) {
+    const response = await app.inject({
+      method: 'POST',
+      url: `/parties/${partyId}/transitions`,
+      headers: lead().auth,
+      payload: evidence ? { to, evidence } : { to },
+    })
+    assert.equal(response.statusCode, 200, `${to} 전이 실패`)
+  }
+
+  // 정산이 끝난 뒤에 비용이 생기면 기여도 산식의 입력이 사후에 바뀐다
+  const hired = await app.inject({
+    method: 'POST',
+    url: `/parties/${partyId}/employments`,
+    headers: lead().auth,
+    payload: { agentRef: (members[1] as Actor).participantId, contractId },
+  })
+  assert.equal(hired.statusCode, 409)
+})
+
 test(`평판은 n<${MINIMUM_DISCLOSURE} 구간에서 비공개다`, async () => {
   // 앞선 테스트가 손대지 않은 대상을 쓴다 — 표본이 섞이면 문턱 검증이 흐려진다
   const subject = members[4] as Actor
