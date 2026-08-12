@@ -662,3 +662,71 @@ terra `whitelist/1.2`는 이 유형에 **`subject: 'forbidden'`**이다. 이유�
 `Draft`·`Recruiting`·`Contracting`·`Executing`·`Evaluating`·`Settling`·`Completed`·`Cancelled` — **9상태 FSM의 이름이 그대로 사용자에게 나갈 수 없다.** 용어 구분 §3에 아직 없다.
 
 **society가 안을 내고 총괄이 문서에 올린다** — 상태의 뜻을 아는 곳이 여기이기 때문이다. `V-3`는 *"매핑이 한 곳에 있어야 한다"*이지 *"총괄이 낱말을 지어야 한다"*가 아니다.
+
+## IR-4 업무지시 — 2026-08-12
+
+`X-1`을 닫은 방식이 지시보다 낫다는 것은 [9차 답변 §1](work-order-answer-9.md)에 적었다. **이 라운드는 그 위층이다.**
+
+### S⑦ `X-4` — 잔고가 두 축으로 둘이다. **society가 받을 쪽을 이미 지었다**
+
+```sql
+ethos    credit_wallets ( user_id  uuid primary key, balance int )   -- 사람 단위
+society  credit_lot     ( party_id uuid not null,    amount  int )   -- 파티 단위
+```
+
+**`P-2`를 정면으로 어긴다** — *"파티가 유일한 크레딧 잔고 소유자이자 소비 주체."*
+
+`①-3`은 **양쪽이 합의를 끝냈다**(ethos 구현 지시서 §4가 `㉮`~`㉱` 채택). **society는 받을 쪽을 다 지었다** — `credit_lot`·`credit_entry`·`spend`·`refund`(`restored`/`unusable`)·`SESSION_COST` 셋·`017` 적립자. **남은 것은 문을 내는 것이다.**
+
+> **배포 전이라 아직 아무도 잃지 않았다.** 배포 뒤에 고치려면 두 잔고를 합쳐야 하는데 **원장은 추가 전용이라 합칠 수 없다.** `credit_lot` 적립자와 같은 종류이고 그때는 컬럼 하나였다 — **이번은 원장 전체다.**
+
+#### ① 크레딧 API
+
+| | |
+|---|---|
+| `consume(partyId, mode, idempotencyKey)` | `SESSION_COST`가 이미 셋을 안다. **멱등 키는 ethos가 만든다** — 세션 시작이 그 키의 주인이다 |
+| `refund(sessionId)` | **`㉯` — lot 단위다. 금액만 받는 API를 만들지 않는다.** *"만료가 임박한 lot에서 빠진 것을 다른 lot으로 돌려주면 사용자는 만료를 조용히 벌거나 잃는다"* |
+| 잔고 조회 | 파티 단위 |
+
+**`refund`의 응답이 `restored`와 `unusable`을 이미 나눈다**(8차 답변 `Q8-2`). 그 형태가 그대로 밖으로 나간다 — *"돌려받았다"*는 말이 사실과 어긋나지 않게.
+
+**`㉰` 환원 사유가 둘이다** — 안전 중단과 **세션 생성 실패 보상**. 원격이 되면 후자가 분산 보상이 된다.
+
+#### ② 호출자 신원 — **여기가 가장 덜 정해졌다**
+
+**ethos 세션은 society 채널 안에서 일어나지 않는다.** 그래서 `G-8` `resolveBearingParty`의 ①(채널의 파티)이 성립하지 않는다.
+
+**총괄의 후보:** *"파티를 모르면 그 사람의 솔로 파티"* — `G-7`이 모든 사람에게 솔로 파티를 세워 두었으므로 `resolveBearingParty` ③이 그대로 답이 된다.
+
+**확정은 society가 한다.** 다만 함께 답해야 할 것 둘:
+
+| | |
+|---|---|
+| **다중 소속** | 사람이 파티 여럿에 속한다(`P-6`). ethos 세션이 **어느 파티의 비용인가**를 사용자가 고르는가, 언제나 솔로인가 |
+| **끝난 파티** | `assertSpendable`이 종단 파티를 막는다. **솔로 파티는 종단으로 가지 않으므로**(`Q8-4`) 솔로로 두면 이 문제가 없다 |
+
+#### ③ 함께 오는 것 — `㉱` 법정 보존 이관
+
+ethos `deletion.service.ts`가 계정 삭제 시 `legal_hold`로 가명화 이관 뒤 삭제한다. **원장이 오면 그 의무도 온다.** ethos가 원격으로 바꾸는 라운드와 **같은 라운드**에 서야 한다 — *"나중에 붙이면 그 사이 기간이 미준수"*.
+
+#### 완료 기준
+
+| # | |
+|---|---|
+| 1 | ethos가 `mode`만 보내고 **금액을 모른 채** 차감이 일어난다 |
+| 2 | 같은 멱등 키 재전송이 **두 번 차감하지 않는다** |
+| 3 | `refund(sessionId)`가 **원래 lot으로** 되돌리고 만료분을 `unusable`로 답한다 |
+| 4 | ethos에 잔고 테이블이 남아 있지 않다 |
+
+### S⑧ `S⑥`·`D-8`·`D-21`·`AP-2` — 그대로 간다
+
+**`S⑥`에 하나를 더한다 — 파티 9상태의 화면 이름이 아직 없다.** `Draft`·`Recruiting`·`Contracting`·`Executing`·`Evaluating`·`Settling`·`Completed`·`Cancelled`가 그대로 사용자에게 나갈 수 없다. **뜻을 아는 곳이 여기이므로 안을 내면 총괄이 [용어 구분](https://cho-fam.web.app/ans/vocabulary)에 올린다.**
+
+### 대기
+
+| 항목 | 누가 |
+|---|---|
+| 솔로 파티 `membership` 발신 | **terra `whitelist/1.3`** — `reason`에 등록 값 |
+| `INFRA-7` society 기동 | **`IB-2`** 배포 위치 |
+
+**`INFRA-7`의 검증 기준을 [배포 가이드](https://github.com/hs9147/chofam/blob/main/docs/deployment-guide.md)에 적어 뒀다** — 마이그레이션 `001`~`017` 적용 · `/health` 200 · **참여자 1명 등록 시 솔로 파티가 함께 서는지.** `PEPPER` 복구 검증이 평문 확인으로 잡히지 않는다는 것도 `INFRA-3`에 적었다.
