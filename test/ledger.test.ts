@@ -249,6 +249,7 @@ test('환원은 금액을 받지 않고 빠져나간 lot 그대로 되돌린다 
     headers: actor.auth,
   })
   assert.equal((balance.json() as { balance: number }).balance, 13)
+  assert.equal((balance.json() as { expired: number }).expired, 0)
 
   // 두 번 청해도 두 번 돌아가지 않는다
   const twice = await post('/ledger/refund', { sessionId, reason: 'safety_halt' })
@@ -303,6 +304,39 @@ test('파기 통지는 원장을 가명으로 남기고 신원을 끊은 뒤 200
   // 같은 신원으로 다시 부르면 풀 수 없다
   const again = await post('/ledger/erasure', { issuer: issuerUrl, subject })
   assert.equal(again.statusCode, 404)
+})
+
+test('만료된 몫이 얼마인지 답할 수 있다 — 쓸어 담는 배치 없이', async () => {
+  const actor = await makeActor(app, 'ledger-ivan')
+  const subject = await subjectOf(actor.participantId)
+  const partyId = await soloPartyOf(actor.participantId)
+
+  const dead = randomUUID()
+  await pool.query(
+    "insert into credit_lot (id, party_id, amount, expires_at) values ($1, $2, 6, now() - interval '1 day')",
+    [dead, partyId],
+  )
+  await post('/ledger/purchase', { issuer: issuerUrl, subject, credits: 4 })
+  await post('/ledger/consume', {
+    issuer: issuerUrl,
+    subject,
+    mode: 'quick',
+    sessionId: randomUUID(),
+    idempotencyKey: randomUUID(),
+  })
+
+  const view = (
+    await app.inject({
+      method: 'GET',
+      url: `/parties/${partyId}/balance`,
+      headers: actor.auth,
+    })
+  ).json() as { balance: number; expired: number; lots: { lotId: string; expired: boolean }[] }
+
+  // 만료된 lot은 잔고에 안 들어가되 사라지지도 않는다 — 얼마가 만료됐는지 답한다
+  assert.equal(view.balance, 4 - (SESSION_COST['quick'] as number))
+  assert.equal(view.expired, 6)
+  assert.equal(view.lots.find((lot) => lot.lotId === dead)?.expired, true)
 })
 
 test('원장은 추가 전용이다 — 잔고를 고쳐 쓰는 경로가 없다', async () => {

@@ -93,6 +93,52 @@ export const balanceOf = async (partyId: string): Promise<number> =>
     return lots.reduce((sum, lot) => sum + lot.remaining, 0)
   })
 
+export type LotView = { lotId: string; remaining: number; expiresAt: Date; expired: boolean }
+export type CreditView = { partyId: string; balance: number; expired: number; lots: LotView[] }
+
+/**
+ * 잔고와 **만료된 몫**을 함께 준다 — *"언제 얼마가 만료됐는가"*에 답하는 자리다.
+ *
+ * **만료를 쓸어 담는 배치를 두지 않는다.** 만료된 lot에서는 차감이 일어날 수
+ * 없으므로(`liveLots`가 거른다) **만료 시점의 잔량이 곧 지금의 잔량이다.**
+ * 파생되는 값을 원장에 또 적으면 정본이 둘이 되어 반드시 어긋난다.
+ *
+ * 여기 걸리는 미결 하나: **만료된 lot으로 환원이 들어오면 그 크레딧은 되살아나지
+ * 않는다.** 계약이 *"빠져나간 lot 그대로"*이므로 그렇게 되는데, 사용자 쪽에서는
+ * 조용히 잃는 것이다 — 8차 질의서 `Q8-2`.
+ */
+export const creditsOf = async (partyId: string): Promise<CreditView> =>
+  transaction(async (client) => {
+    const { rows } = await client.query<{
+      id: string
+      remaining: string
+      expires_at: Date
+      expired: boolean
+    }>(
+      `select l.id, l.expires_at, l.expires_at <= now() as expired,
+              l.amount - coalesce(
+                sum(case when e.kind = 'consume' then e.amount else -e.amount end), 0
+              ) as remaining
+         from credit_lot l
+         left join credit_entry e on e.lot_id = l.id
+        where l.party_id = $1
+        group by l.id, l.amount, l.expires_at
+        order by l.expires_at, l.id`,
+      [partyId],
+    )
+
+    const lots = rows.map((row) => ({
+      lotId: row.id,
+      remaining: Number(row.remaining),
+      expiresAt: row.expires_at,
+      expired: row.expired,
+    }))
+    const sum = (only: boolean): number =>
+      lots.filter((lot) => lot.expired === only).reduce((total, lot) => total + lot.remaining, 0)
+
+    return { partyId, balance: sum(false), expired: sum(true), lots }
+  })
+
 export type ConsumeInput = {
   issuer: string
   subject: string

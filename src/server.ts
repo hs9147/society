@@ -26,7 +26,7 @@ import {
   listTransitions,
   transition,
 } from './party.js'
-import { balanceOf, consume, erase, grant, refund } from './ledger.js'
+import { consume, creditsOf, erase, grant, refund } from './ledger.js'
 import { listDecisions } from './policy-gate.js'
 import { hire, listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
 import { buildTransitionIntents } from './ui-intent.js'
@@ -393,10 +393,13 @@ export const buildServer = (): FastifyInstance => {
     return reply.send(await erase(body['issuer'], body['subject']))
   })
 
+  // 잔고와 만료된 몫을 함께 준다 — "언제 얼마가 만료됐는가"에 답하는 자리다.
+  // 만료를 쓸어 담는 배치는 두지 않는다: 만료된 lot에서는 차감이 일어날 수
+  // 없으므로 만료 시점의 잔량이 곧 지금의 잔량이다
   app.get('/parties/:partyId/balance', async (request, reply) => {
     const { partyId } = request.params as { partyId: string }
     await actorOf(request)
-    return reply.send({ partyId, balance: await balanceOf(partyId) })
+    return reply.send(await creditsOf(partyId))
   })
 
   // Gateway의 감사 증적 — mentor 요청에 참여자 식별자가 없다는 것이 여기서 확인된다

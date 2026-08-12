@@ -457,6 +457,15 @@ society는 인위적 왕복 간격을 두지 않는다 — 속도 제한은 etho
 
 **함께 고칠 결함 하나 — 완료:** `Evaluating → Settling`이 **평가 0건에도 열려** 솔로 파티가 **조용히** 지나갔다. **막지 않고 기록한다**([구현 §5.8](implementation-order.md#58-evaluating--settling의-침묵--없앴다)) — 막으면 아무도 평가하지 않을 때 `Evaluating`에 갇히고 빠져나올 길이 없다. 전이할 때 `상호평가 n/m명 제출`(또는 `대상이 아니다`)이 방에 남는다.
 
+### 4.1 8차 질의 — **넷이 남의 차례다** ([8차 질의서](work-order-inquiry-8.md))
+
+| # | | 수신 |
+|---|---|---|
+| `Q8-1` | **`SESSION_COST`의 숫자가 안 왔다.** *"가격표가 society에 있다"*는 계약만 왔다. `quick=1`·`deep=5`는 실측 한 번과 오류 문안에서 읽은 것이다 | ethos · 주관자 |
+| `Q8-2` | **만료된 lot으로 환원이 들어오면 사용자가 조용히 잃는다.** 계약이 *"조용히 버는"* 쪽만 막았다. 새 lot을 만들면 막은 쪽이 되므로 **society가 혼자 고를 수 없다** | ethos · chofam |
+| `Q8-3` | **솔로 파티가 terra에 보이지 않는다.** `membership`의 `reason` 열거에 등록에 해당하는 값이 없어 이벤트를 못 낸다 — 이제 **모든 사람**이 솔로 파티를 갖는다 | terra |
+| `Q8-4` | **종단 상태 파티.** `G-7`의 미결이 부담 파티·고용·잔고 세 곳에서 걸린다. **솔로 파티가 `Completed`가 되면 그 사람의 잔고가 갇힌다** | 주관자 |
+
 ### 5. 대기 — terra 회신
 
 **`society.agent.consult`가 terra 계약과 둘 어긋난다.** [terra 지시서](https://github.com/hs9147/terra/blob/main/docs/implementation-order.md)에 회신을 요청했다.
