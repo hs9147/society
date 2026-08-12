@@ -28,7 +28,7 @@ import {
 } from './party.js'
 import { balanceOf, consume, erase, grant, refund } from './ledger.js'
 import { listDecisions } from './policy-gate.js'
-import { listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
+import { hire, listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
 const isNonEmptyString = (value: unknown): value is string =>
@@ -246,8 +246,22 @@ export const buildServer = (): FastifyInstance => {
     const document = readRefPair(body['document'], 'document')
     if (!document) throw new DomainError('document가 없다', 400)
 
-    const id = await registerContract(partyId, document.ref, document.hash)
+    // 단가는 계약의 필수 항목이나 종전 계약에는 없다 — 고용을 여는 자리에서 막는다
+    const unitPrice = typeof body['unitPrice'] === 'number' ? body['unitPrice'] : undefined
+    const id = await registerContract(partyId, document.ref, document.hash, unitPrice)
     return reply.code(201).send({ id })
+  })
+
+  // 고용 개시 — 계약 단가만큼 파티 잔고가 줄고, 모자라면 시작되지 않는다 (IR-2 §3)
+  app.post('/parties/:partyId/employments', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['agentRef'])) throw new DomainError('agentRef가 없다', 400)
+    if (!isNonEmptyString(body['contractId'])) throw new DomainError('contractId가 없다', 400)
+
+    return reply
+      .code(201)
+      .send(await hire(partyId, body['agentRef'], body['contractId'], await actorOf(request)))
   })
 
   app.get('/parties/:partyId/contracts', async (request, reply) => {

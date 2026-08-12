@@ -233,7 +233,11 @@ const runGate = async (partyId: string, to: PartyState): Promise<void> => {
  * 상호평가가 성립하지 않는 n<2에서는 0이다. 참여율은 파티별 비율의 평균이 아니라
  * 합의 비이므로(terra `evaluation.participation_rate`) 0인 파티가 비율을 흔들지 않는다.
  */
-const enqueueEvaluationSummary = async (client: PoolClient, partyId: string): Promise<void> => {
+const enqueueEvaluationSummary = async (
+  client: PoolClient,
+  partyId: string,
+  channelId: string,
+): Promise<void> => {
   const { rows } = await client.query<{ score: number; evaluator_ref: string }>(
     'select score, evaluator_ref from evaluation where party_id = $1 order by score',
     [partyId],
@@ -244,12 +248,28 @@ const enqueueEvaluationSummary = async (client: PoolClient, partyId: string): Pr
   )
   const holderCount = Number(holders[0]?.count ?? 0)
 
+  const evaluatorCount = new Set(rows.map((row) => row.evaluator_ref)).size
+  const expectedCount = holderCount < 2 ? 0 : holderCount
+
   await enqueue(client, 'society.evaluation.completed', pid('party', partyId), {
     partyPid: pid('party', partyId),
     scores: rows.map((row) => row.score),
-    evaluatorCount: new Set(rows.map((row) => row.evaluator_ref)).size,
-    expectedCount: holderCount < 2 ? 0 : holderCount,
+    evaluatorCount,
+    expectedCount,
   })
+
+  // **침묵을 없앤다**(IR-2 §4). 평가 0건에도 전이가 열리므로 솔로 파티는
+  // 아무 흔적 없이 지나갔다. 막지 않는 이유는 막으면 아무도 평가하지 않을 때
+  // 파티가 Evaluating에 갇히고 빠져나올 길이 없기 때문이다 — 대신 무슨 일이
+  // 있었는지를 방에 남긴다. terra는 위 두 수로 이미 본다
+  await appendSystemMessage(
+    client,
+    channelId,
+    'transition',
+    expectedCount === 0
+      ? '상호평가 대상이 아니다 — 역할 보유자가 2명 미만이다'
+      : `상호평가 ${evaluatorCount}/${expectedCount}명 제출`,
+  )
 }
 
 export const transition = async (
@@ -308,7 +328,7 @@ export const transition = async (
     // 평가는 닫힐 때 한 번 집계로 나간다 — 제출마다가 아니다.
     // terra 계약이 집계 형태이고 평가자·피평가자 ID를 받지 않는다(terra 2차 답변 R-1)
     if (from === 'Evaluating' && to === 'Settling') {
-      await enqueueEvaluationSummary(client, partyId)
+      await enqueueEvaluationSummary(client, partyId, party.channelId)
     }
 
     return { from, to }

@@ -110,6 +110,67 @@ export type ConsumeResult = {
 }
 
 /**
+ * 파티 잔고에서 뺀다. **차감 단위는 하나다** — 자문이든 고용이든 파티가
+ * 유일한 소비 주체이므로 가르지 않는다(IR-2 §3).
+ *
+ * 부르는 쪽이 트랜잭션을 준다. 고용은 고용 기록과 차감이 같은 트랜잭션이어야
+ * "모자라면 고용이 시작되지 않는다"가 성립한다.
+ */
+export const spend = async (
+  client: PoolClient,
+  partyId: string,
+  amount: number,
+  meta: { sessionId?: string; idempotencyKey?: string; reason?: string },
+): Promise<{ charged: number; balance: number; replayed: boolean }> => {
+  // 같은 파티의 동시 차감을 줄 세운다 — 두 소비가 같은 lot의 잔량을 함께 읽으면
+  // 합쳐서 잔량보다 많이 나갈 수 있다
+  await client.query('select 1 from party where id = $1 for update', [partyId])
+
+  if (meta.idempotencyKey) {
+    const { rows } = await client.query<{ amount: string }>(
+      "select amount from credit_entry where idempotency_key = $1 and kind = 'consume'",
+      [meta.idempotencyKey],
+    )
+    if (rows.length > 0) {
+      const charged = rows.reduce((sum, row) => sum + Number(row.amount), 0)
+      const lots = await liveLots(client, partyId)
+      return {
+        charged,
+        balance: lots.reduce((sum, lot) => sum + lot.remaining, 0),
+        replayed: true,
+      }
+    }
+  }
+
+  const lots = await liveLots(client, partyId)
+  const available = lots.reduce((sum, lot) => sum + lot.remaining, 0)
+  if (available < amount) throw new DomainError('크레딧이 부족하다', 402)
+
+  let left = amount
+  for (const lot of lots) {
+    if (left === 0) break
+    const take = Math.min(left, lot.remaining)
+    await client.query(
+      `insert into credit_entry
+         (id, party_id, lot_id, kind, amount, session_id, idempotency_key, reason)
+       values ($1, $2, $3, 'consume', $4, $5, $6, $7)`,
+      [
+        randomUUID(),
+        partyId,
+        lot.id,
+        take,
+        meta.sessionId ?? null,
+        meta.idempotencyKey ?? null,
+        meta.reason ?? null,
+      ],
+    )
+    left -= take
+  }
+
+  return { charged: amount, balance: available - amount, replayed: false }
+}
+
+/**
  * `S-1` 차감 — ethos 세션 시작 하나가 부르는 자리다(`L-1`).
  *
  * 멱등 키는 **하나**로 온다. `:index` 접미는 lot 분할의 일부이고 그 분할은
@@ -120,43 +181,11 @@ export const consume = async (input: ConsumeInput): Promise<ConsumeResult> => {
 
   return transaction(async (client) => {
     const { partyId } = await bearingPartyOf(client, input.issuer, input.subject)
-    // 같은 파티의 동시 차감을 줄 세운다 — 두 세션이 같은 lot의 잔량을 함께 읽으면
-    // 합쳐서 잔량보다 많이 나갈 수 있다
-    await client.query('select 1 from party where id = $1 for update', [partyId])
-
-    const { rows: prior } = await client.query<{ amount: string }>(
-      "select amount from credit_entry where idempotency_key = $1 and kind = 'consume'",
-      [input.idempotencyKey],
-    )
-    if (prior.length > 0) {
-      const charged = prior.reduce((sum, row) => sum + Number(row.amount), 0)
-      const lots = await liveLots(client, partyId)
-      return {
-        partyId,
-        charged,
-        balance: lots.reduce((sum, lot) => sum + lot.remaining, 0),
-        replayed: true,
-      }
-    }
-
-    const lots = await liveLots(client, partyId)
-    const available = lots.reduce((sum, lot) => sum + lot.remaining, 0)
-    if (available < cost) throw new DomainError('크레딧이 부족하다', 402)
-
-    let left = cost
-    for (const lot of lots) {
-      if (left === 0) break
-      const take = Math.min(left, lot.remaining)
-      await client.query(
-        `insert into credit_entry
-           (id, party_id, lot_id, kind, amount, session_id, idempotency_key)
-         values ($1, $2, $3, 'consume', $4, $5, $6)`,
-        [randomUUID(), partyId, lot.id, take, input.sessionId, input.idempotencyKey],
-      )
-      left -= take
-    }
-
-    return { partyId, charged: cost, balance: available - cost, replayed: false }
+    const spent = await spend(client, partyId, cost, {
+      sessionId: input.sessionId,
+      idempotencyKey: input.idempotencyKey,
+    })
+    return { partyId, ...spent }
   })
 }
 

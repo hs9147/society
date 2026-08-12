@@ -5,7 +5,7 @@ import { migrate } from '../src/migrate.js'
 import { pid } from '../src/pseudonym.js'
 import { MINIMUM_DISCLOSURE } from '../src/registry.js'
 import { buildServer } from '../src/server.js'
-import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
+import { type Actor, makeActor, operatorAuth, startIssuer, stopIssuer } from './support.js'
 
 const app = buildServer()
 let members: Actor[] = []
@@ -120,9 +120,11 @@ test('계약 문서에 원본 바이트를 담을 자리가 없다', async () =>
     `select column_name from information_schema.columns
       where table_schema = 'public' and table_name = 'contract_ref'`,
   )
+  // 목록을 통째로 못박는다 — 새 칸이 들어오면 여기서 걸려 "이것이 원본을
+  // 담을 자리인가"를 한 번 보게 된다. unit_price는 고용 단가(크레딧)다
   assert.deepEqual(
     rows.map((row) => row.column_name).sort(),
-    ['created_at', 'document_hash', 'document_ref', 'id', 'party_id'],
+    ['created_at', 'document_hash', 'document_ref', 'id', 'party_id', 'unit_price'],
   )
 })
 
@@ -219,6 +221,118 @@ test('평가는 제출마다가 아니라 닫힐 때 집계 1건으로 나간다
   assert.ok(!wire.includes(lead().participantId), '원본 참여자 id가 실렸다')
   assert.ok(!wire.includes(partyId), '원본 파티 id가 실렸다')
   assert.ok(!/PID|Pid/.test(wire.replace('partyPid', '')), '참여자 가명도 실리지 않는다')
+})
+
+test('평가가 0건이어도 침묵하지 않는다 — 방에 무슨 일이 있었는지 남는다', async () => {
+  const channelOf = async (partyId: string): Promise<string> => {
+    const { rows } = await pool.query<{ id: string }>(
+      'select id from channel where party_id = $1',
+      [partyId],
+    )
+    return rows[0]?.id as string
+  }
+  const bodiesOf = async (partyId: string): Promise<string[]> => {
+    const messages = (
+      await app.inject({ method: 'GET', url: `/channels/${await channelOf(partyId)}/messages` })
+    ).json() as { body: string }[]
+    return messages.map((message) => message.body)
+  }
+  const close = async (partyId: string): Promise<void> => {
+    const response = await app.inject({
+      method: 'POST',
+      url: `/parties/${partyId}/transitions`,
+      headers: lead().auth,
+      payload: { to: 'Settling' },
+    })
+    assert.equal(response.statusCode, 200)
+  }
+
+  // n≥2인데 아무도 제출하지 않았다 — 넘어가되 넘어갔다는 것이 보인다.
+  // 막지 않는 이유: 막으면 아무도 평가하지 않을 때 Evaluating에 갇힌다
+  const skipped = await partyWith(2, 'Evaluating')
+  await close(skipped)
+  assert.ok((await bodiesOf(skipped)).includes('상호평가 0/2명 제출'))
+
+  // 1인 파티는 상호평가가 성립하지 않는다 — 그것도 적는다
+  const alone = await partyWith(1, 'Evaluating')
+  await close(alone)
+  assert.ok(
+    (await bodiesOf(alone)).includes('상호평가 대상이 아니다 — 역할 보유자가 2명 미만이다'),
+  )
+})
+
+test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되지 않는다 (IR-2 §3)', async () => {
+  const partyId = await partyWith(2, 'Contracting')
+  const agent = (
+    await app.inject({
+      method: 'POST',
+      url: '/participants',
+      headers: operatorAuth(),
+      payload: {
+        kind: 'agent',
+        displayName: 'hire.chofam.ans',
+        ansName: 'hire.chofam.ans',
+        trustTier: 'domain',
+      },
+    })
+  ).json() as { id: string }
+
+  const contractWith = async (unitPrice?: number): Promise<string> =>
+    (
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/parties/${partyId}/contracts`,
+          headers: lead().auth,
+          payload: {
+            document: { ref: `a_guild://contracts/${unitPrice ?? 'none'}`, hash: 'sha256:99' },
+            ...(unitPrice === undefined ? {} : { unitPrice }),
+          },
+        })
+      ).json() as { id: string }
+    ).id
+
+  const hire = async (contractId: string, actor: Actor = lead()) =>
+    app.inject({
+      method: 'POST',
+      url: `/parties/${partyId}/employments`,
+      headers: actor.auth,
+      payload: { agentRef: agent.id, contractId },
+    })
+
+  // 단가 없는 계약으로는 열리지 않는다 — 얼마를 받기로 했는지가 사후에 정해진다
+  assert.equal((await hire(await contractWith())).statusCode, 409)
+
+  // 잔고가 없으면 시작되지 않는다
+  const paid = await contractWith(7)
+  assert.equal((await hire(paid)).statusCode, 402)
+  const { rowCount: nothing } = await pool.query(
+    'select 1 from employment where party_id = $1',
+    [partyId],
+  )
+  assert.equal(nothing, 0, '차감이 막혔는데 고용이 열렸다')
+
+  // 파티 잔고를 채우면 단가만큼 줄고 고용이 선다
+  await pool.query(
+    "insert into credit_lot (id, party_id, amount, expires_at) values (gen_random_uuid(), $1, 10, now() + interval '1 month')",
+    [partyId],
+  )
+  const hired = await hire(paid)
+  assert.equal(hired.statusCode, 201)
+  assert.equal((hired.json() as { charged: number }).charged, 7)
+
+  const balance = (
+    await app.inject({
+      method: 'GET',
+      url: `/parties/${partyId}/balance`,
+      headers: lead().auth,
+    })
+  ).json() as { balance: number }
+  assert.equal(balance.balance, 3)
+
+  // 역할 보유자가 아니면 남의 파티 비용을 쓸 수 없다 (D-18 전까지의 가장 좁은 가정)
+  const outsider = members[5] as Actor
+  assert.equal((await hire(await contractWith(1), outsider)).statusCode, 403)
 })
 
 test(`평판은 n<${MINIMUM_DISCLOSURE} 구간에서 비공개다`, async () => {
