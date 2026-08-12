@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
+import { pid } from '../src/pseudonym.js'
 import { MINIMUM_DISCLOSURE } from '../src/registry.js'
 import { buildServer } from '../src/server.js'
 import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
@@ -172,7 +173,7 @@ test('상호평가는 Evaluating에서만, 역할 보유자끼리만 수집된�
   assert.equal(outsider.statusCode, 403)
 })
 
-test('평가가 society.evaluation.completed로 발행되고 실명이 실리지 않는다', async () => {
+test('평가는 제출마다가 아니라 닫힐 때 집계 1건으로 나간다 — terra 계약 형태', async () => {
   const partyId = await partyWith(2, 'Evaluating')
   await app.inject({
     method: 'POST',
@@ -181,22 +182,43 @@ test('평가가 society.evaluation.completed로 발행되고 실명이 실리지
     payload: { subjectRef: (members[1] as Actor).participantId, score: 3 },
   })
 
-  const { rows } = await pool.query<{ data: Record<string, unknown> }>(
-    "select data from outbox where type = 'society.evaluation.completed' order by id desc limit 1",
+  // 제출만으로는 나가지 않는다
+  const { rowCount: beforeClose } = await pool.query(
+    "select 1 from outbox where type = 'society.evaluation.completed' and subject = $1",
+    [pid('party', partyId)],
   )
+  assert.equal(beforeClose, 0, '제출 시점에 발신하면 terra가 거부한다')
+
+  await app.inject({
+    method: 'POST',
+    url: `/parties/${partyId}/transitions`,
+    headers: lead().auth,
+    payload: { to: 'Settling' },
+  })
+
+  const { rows } = await pool.query<{ data: Record<string, unknown> }>(
+    "select data from outbox where type = 'society.evaluation.completed' and subject = $1",
+    [pid('party', partyId)],
+  )
+  assert.equal(rows.length, 1, '닫힐 때 정확히 1건이어야 한다')
+
   const data = rows[0]?.data
   assert.ok(data)
-  assert.equal(data['score'], 3)
+  // terra `EVENT_SPECS`의 허용 키 전부이자 필수 키 전부다
   assert.deepEqual(Object.keys(data).sort(), [
-    'evaluatorPid',
+    'evaluatorCount',
+    'expectedCount',
     'partyPid',
-    'score',
-    'subjectPid',
+    'scores',
   ])
+  assert.deepEqual(data['scores'], [3])
+  assert.equal(data['evaluatorCount'], 1)
+  assert.equal(data['expectedCount'], 2)
 
   const wire = JSON.stringify(data)
   assert.ok(!wire.includes(lead().participantId), '원본 참여자 id가 실렸다')
   assert.ok(!wire.includes(partyId), '원본 파티 id가 실렸다')
+  assert.ok(!/PID|Pid/.test(wire.replace('partyPid', '')), '참여자 가명도 실리지 않는다')
 })
 
 test(`평판은 n<${MINIMUM_DISCLOSURE} 구간에서 비공개다`, async () => {

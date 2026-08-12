@@ -6,6 +6,7 @@ import { resolveEndpoint } from './directory.js'
 import { DomainError } from './errors.js'
 import type { ChannelKind } from './messaging.js'
 import { enqueue } from './outbox.js'
+import { SOLO_ROLE_KEY } from './party.js'
 import { pid } from './pseudonym.js'
 import { uuidv5 } from './uuidv5.js'
 
@@ -146,6 +147,8 @@ export type ConsultResult = {
   privateDetail?: string
   /** 채널에 게시된 메시지 id. 게시하지 않았으면 null */
   messageId: string | null
+  /** 이 자문의 크레딧이 빠질 파티 (G-8). 응답에 실어 호출자가 확인하게 한다 */
+  bearingPartyId: string
 }
 
 type ChannelFacts = { kind: ChannelKind; partyId: string | null }
@@ -201,6 +204,50 @@ const credentialFor = (route: Route, userToken?: string): string => {
   }
   if (!userToken) throw new DomainError('사용자 대리 경로에는 사용자 토큰이 필요하다', 401)
   return userToken
+}
+
+/**
+ * 부담 파티 — 이 자문의 크레딧이 어느 파티에서 빠지는가 (`G-8`).
+ *
+ * **다중 소속이 가능하므로 "그 사람의 파티"가 유일하지 않다.** 규칙 셋:
+ *
+ * ① **채널에 파티가 있으면 그 파티다**(C1). 다른 파티를 지정하면 거부한다 —
+ *    파티 채널의 자문은 그 파티의 것이다.
+ * ② **없으면 발의자가 명시한다. 명시하지 않으면 발의자의 솔로 파티가 낸다.**
+ *    society가 소속 중에서 골라 주지 않는다 — 그것은 채널 맥락을 읽어 채우는
+ *    것이고 `G2`가 막은 동작이다. **기본값이 개인 부담이라 남의 파티에 비용을
+ *    떠넘기지 않는다.**
+ * ③ **명시한 파티의 역할 보유자가 아니면 거부한다.**
+ */
+const resolveBearingParty = async (
+  client: PoolClient,
+  facts: ChannelFacts,
+  initiatorRef: string,
+  declared?: string,
+): Promise<string> => {
+  if (facts.partyId) {
+    if (declared && declared !== facts.partyId) {
+      throw new DomainError('파티 채널의 자문은 그 파티가 낸다', 400)
+    }
+    return facts.partyId
+  }
+
+  if (declared) {
+    const { rowCount } = await client.query(
+      'select 1 from party_role where party_id = $1 and filled_by = $2',
+      [declared, initiatorRef],
+    )
+    if (rowCount === 0) throw new DomainError('그 파티의 역할 보유자가 아니다', 403)
+    return declared
+  }
+
+  const { rows } = await client.query<{ party_id: string }>(
+    'select party_id from party_role where filled_by = $1 and role_key = $2',
+    [initiatorRef, SOLO_ROLE_KEY],
+  )
+  const solo = rows[0]?.party_id
+  if (!solo) throw new DomainError('발의자의 솔로 파티가 없다', 409)
+  return solo
 }
 
 export const buildRequest = (
@@ -421,6 +468,7 @@ export const startConsult = async (
   userToken?: string,
   skill?: string,
   input?: Record<string, unknown>,
+  declaredBearingPartyId?: string,
 ): Promise<ConsultResult> => {
   const route = routeFor(ansName)
   const endpoint = resolveEndpoint(ansName)
@@ -435,12 +483,18 @@ export const startConsult = async (
     const consultId = randomUUID()
     const taskId = randomUUID()
     const request = buildRequest(route, facts, initiatorRef, utterance, skill, input)
+    const bearingPartyId = await resolveBearingParty(
+      client,
+      facts,
+      initiatorRef,
+      declaredBearingPartyId,
+    )
 
     await client.query(
       `insert into consult
          (id, channel_id, initiator_ref, agent_ans_name, task_id, state, skill,
-          idempotency_key, utterance_digest)
-       values ($1, $2, $3, $4, $5, 'working', $6, $7, $8)`,
+          idempotency_key, utterance_digest, bearing_party_id)
+       values ($1, $2, $3, $4, $5, 'working', $6, $7, $8, $9)`,
       [
         consultId,
         channelId,
@@ -450,10 +504,11 @@ export const startConsult = async (
         skill ?? null,
         idempotency.key,
         idempotency.digest,
+        bearingPartyId,
       ],
     )
     await logExchange(client, consultId, 'request', request)
-    return { consultId, taskId, facts, request, agentParticipantId }
+    return { consultId, taskId, facts, request, agentParticipantId, bearingPartyId }
   })
 
   // 첫 호출 — taskId 없이 보낸다. 상대가 돌려준 id가 이 자문의 Task id다
@@ -477,6 +532,7 @@ export const startConsult = async (
       state: task.state,
       ...(task.privateDetail !== undefined && { privateDetail: task.privateDetail }),
       messageId,
+      bearingPartyId: prepared.bearingPartyId,
     }
   })
 }
@@ -501,8 +557,10 @@ export const continueConsult = async (
       task_id: string
       state: ConsultState
       skill: string | null
+      bearing_party_id: string
     }>(
-      'select channel_id, initiator_ref, agent_ans_name, task_id, state, skill from consult where id = $1',
+      `select channel_id, initiator_ref, agent_ans_name, task_id, state, skill, bearing_party_id
+         from consult where id = $1`,
       [consultId],
     )
     const consult = rows[0]
@@ -553,6 +611,8 @@ export const continueConsult = async (
       state: task.state,
       ...(task.privateDetail !== undefined && { privateDetail: task.privateDetail }),
       messageId,
+      // 부담 파티는 자문을 열 때 정해진다 — 이어지는 턴이 바꾸지 않는다
+      bearingPartyId: loaded.consult.bearing_party_id,
     }
   })
 }

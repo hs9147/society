@@ -275,6 +275,11 @@ export const buildServer = (): FastifyInstance => {
         ? (body['input'] as Record<string, unknown>)
         : undefined
 
+    // 부담 파티는 발의자가 명시한다. society가 소속 중에서 골라 주지 않는다 (G-8)
+    const bearingPartyId = isNonEmptyString(body['bearingPartyId'])
+      ? body['bearingPartyId']
+      : undefined
+
     // 대리 경로에 넘기는 사용자 토큰이 곧 이 요청의 토큰이다
     const actor = await actorOf(request)
     return reply
@@ -288,6 +293,7 @@ export const buildServer = (): FastifyInstance => {
           tokenOf(request),
           skill,
           input,
+          bearingPartyId,
         ),
       )
   })
