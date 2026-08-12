@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import Fastify, { type FastifyInstance } from 'fastify'
+import { config } from './config.js'
 import { ping } from './db.js'
 import { getParticipant, listAgents, register } from './directory.js'
 import { linkIdentity, requireOperator, resolveActor } from './auth.js'
@@ -25,6 +26,7 @@ import {
   listTransitions,
   transition,
 } from './party.js'
+import { balanceOf, consume, erase, grant, refund } from './ledger.js'
 import { listDecisions } from './policy-gate.js'
 import { listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
 import { buildTransitionIntents } from './ui-intent.js'
@@ -65,6 +67,19 @@ const tokenOf = (request: { headers: Record<string, unknown> }): string => {
 /** Directory 명부에 넣는 것은 관리 행위다 — Directory가 참여자를 소유한다(S-6) */
 const operatorOf = async (request: { headers: Record<string, unknown> }): Promise<void> => {
   await requireOperator(tokenOf(request))
+}
+
+/**
+ * 원장 수신 4경로를 부르는 쪽은 사람이 아니라 서비스다(ethos·chofam).
+ * 사용자 토큰 검증 경로를 쓰지 않는다 — 부르는 쪽에 사용자가 없다.
+ *
+ * **비밀이 없으면 열지 않는다.** 설정을 빠뜨린 배포에 인증 없는 원장 표면이
+ * 서 있는 것보다 503이 낫다. `B5`가 서면 서비스 계정 토큰으로 바뀐다.
+ */
+const serviceOf = (request: { headers: Record<string, unknown> }): void => {
+  const expected = config.ledgerToken
+  if (!expected) throw new DomainError('원장 수신 자격이 설정되지 않았다', 503)
+  if (tokenOf(request) !== expected) throw new DomainError('원장 수신 자격이 아니다', 403)
 }
 
 export const buildServer = (): FastifyInstance => {
@@ -306,6 +321,68 @@ export const buildServer = (): FastifyInstance => {
 
     const actor = await actorOf(request)
     return reply.send(await continueConsult(consultId, actor, body['answer'], tokenOf(request)))
+  })
+
+  // ── 원장 수신 4경로 (IR-2 §2) ──────────────────────────────────────────
+  // 부르는 쪽은 ethos·chofam이다. **party_id를 받지 않는다** — 접합 키는
+  // (issuer, subject)이고 파티로 푸는 것이 society 몫이다
+
+  app.post('/ledger/consume', async (request, reply) => {
+    serviceOf(request)
+    const body = (request.body ?? {}) as Record<string, unknown>
+    for (const field of ['issuer', 'subject', 'mode', 'sessionId', 'idempotencyKey']) {
+      if (!isNonEmptyString(body[field])) throw new DomainError(`${field}가 없다`, 400)
+    }
+    // 금액을 받지 않는다 — 가격표가 society에 있다. 부르는 쪽이 값을 정하면
+    // 원장이 자기가 모르는 금액을 찍는다
+    return reply.send(
+      await consume({
+        issuer: body['issuer'] as string,
+        subject: body['subject'] as string,
+        mode: body['mode'] as string,
+        sessionId: body['sessionId'] as string,
+        idempotencyKey: body['idempotencyKey'] as string,
+      }),
+    )
+  })
+
+  app.post('/ledger/refund', async (request, reply) => {
+    serviceOf(request)
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['sessionId'])) throw new DomainError('sessionId가 없다', 400)
+    const reason = body['reason']
+    if (reason !== 'safety_halt' && reason !== 'session_creation_failed') {
+      throw new DomainError('reason은 safety_halt · session_creation_failed 둘뿐이다', 400)
+    }
+    // 금액을 받지 않는다 — 빠져나간 lot 그대로 되돌린다
+    return reply.send(await refund(body['sessionId'], reason))
+  })
+
+  app.post('/ledger/purchase', async (request, reply) => {
+    serviceOf(request)
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['issuer'])) throw new DomainError('issuer가 없다', 400)
+    if (!isNonEmptyString(body['subject'])) throw new DomainError('subject가 없다', 400)
+    // 수량만 받는다. 금액(원화)은 chofam의 일이고 원장은 크레딧을 센다
+    if (typeof body['credits'] !== 'number') throw new DomainError('credits가 없다', 400)
+    return reply
+      .code(201)
+      .send(await grant(body['issuer'], body['subject'], body['credits']))
+  })
+
+  app.post('/ledger/erasure', async (request, reply) => {
+    serviceOf(request)
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['issuer'])) throw new DomainError('issuer가 없다', 400)
+    if (!isNonEmptyString(body['subject'])) throw new DomainError('subject가 없다', 400)
+    // 200을 받기 전에는 ethos가 users를 지우지 못한다 — 늦는 것 자체가 위반이다
+    return reply.send(await erase(body['issuer'], body['subject']))
+  })
+
+  app.get('/parties/:partyId/balance', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    await actorOf(request)
+    return reply.send({ partyId, balance: await balanceOf(partyId) })
   })
 
   // Gateway의 감사 증적 — mentor 요청에 참여자 식별자가 없다는 것이 여기서 확인된다
