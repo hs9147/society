@@ -6,7 +6,7 @@ import { resolveEndpoint } from './directory.js'
 import { DomainError } from './errors.js'
 import type { ChannelKind } from './messaging.js'
 import { enqueue } from './outbox.js'
-import { SOLO_ROLE_KEY } from './party.js'
+import { SOLO_ROLE_KEY, assertSpendable } from './party.js'
 import { pid } from './pseudonym.js'
 import { uuidv5 } from './uuidv5.js'
 
@@ -218,6 +218,8 @@ const credentialFor = (route: Route, userToken?: string): string => {
  *    것이고 `G2`가 막은 동작이다. **기본값이 개인 부담이라 남의 파티에 비용을
  *    떠넘기지 않는다.**
  * ③ **명시한 파티의 역할 보유자가 아니면 거부한다.**
+ * ④ **종단 상태 파티는 어느 경로로도 거부한다** — 끝난 파티에 새 비용이 붙으면
+ *    정산이 끝난 뒤에 비용이 생겨 기여도 산식의 입력이 사후에 바뀐다.
  */
 const resolveBearingParty = async (
   client: PoolClient,
@@ -225,29 +227,36 @@ const resolveBearingParty = async (
   initiatorRef: string,
   declared?: string,
 ): Promise<string> => {
-  if (facts.partyId) {
-    if (declared && declared !== facts.partyId) {
-      throw new DomainError('파티 채널의 자문은 그 파티가 낸다', 400)
+  const bearing = async (): Promise<string> => {
+    if (facts.partyId) {
+      if (declared && declared !== facts.partyId) {
+        throw new DomainError('파티 채널의 자문은 그 파티가 낸다', 400)
+      }
+      return facts.partyId
     }
-    return facts.partyId
-  }
 
-  if (declared) {
-    const { rowCount } = await client.query(
-      'select 1 from party_role where party_id = $1 and filled_by = $2',
-      [declared, initiatorRef],
+    if (declared) {
+      const { rowCount } = await client.query(
+        'select 1 from party_role where party_id = $1 and filled_by = $2',
+        [declared, initiatorRef],
+      )
+      if (rowCount === 0) throw new DomainError('그 파티의 역할 보유자가 아니다', 403)
+      return declared
+    }
+
+    const { rows } = await client.query<{ party_id: string }>(
+      'select party_id from party_role where filled_by = $1 and role_key = $2',
+      [initiatorRef, SOLO_ROLE_KEY],
     )
-    if (rowCount === 0) throw new DomainError('그 파티의 역할 보유자가 아니다', 403)
-    return declared
+    const solo = rows[0]?.party_id
+    if (!solo) throw new DomainError('발의자의 솔로 파티가 없다', 409)
+    return solo
   }
 
-  const { rows } = await client.query<{ party_id: string }>(
-    'select party_id from party_role where filled_by = $1 and role_key = $2',
-    [initiatorRef, SOLO_ROLE_KEY],
-  )
-  const solo = rows[0]?.party_id
-  if (!solo) throw new DomainError('발의자의 솔로 파티가 없다', 409)
-  return solo
+  const partyId = await bearing()
+  // ④ 끝난 파티에는 새 비용을 붙이지 않는다 (8차 답변 Q8-4 ③)
+  await assertSpendable(client, partyId)
+  return partyId
 }
 
 export const buildRequest = (

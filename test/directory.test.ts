@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
+import { pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
-import { operatorAuth, startIssuer, stopIssuer } from './support.js'
+import { mintToken, operatorAuth, startIssuer, stopIssuer } from './support.js'
 
 /**
  * 고정 목록을 테스트가 직접 세운다 — 주변 환경의 `AGENT_ENDPOINTS`에
@@ -164,6 +165,67 @@ test('G-7 — 사람을 등록하면 솔로 파티가 함께 선다', async () =
   )
   assert.equal(channels.length, 1)
   assert.equal(channels[0]?.kind, 'C1')
+
+  // Draft에서 태어나 전이를 태운다 — 그래야 terra가 파티의 존재를 본다.
+  // Recruiting으로 바로 만들면 전이가 없어 관측될 길이 없다 (8차 답변 Q8-3)
+  const partyPid = pid('party', rows[0]?.party_id as string)
+  const { rows: events } = await pool.query<{ data: Record<string, unknown> }>(
+    "select data from outbox where type = 'society.party.transition' and subject = $1",
+    [partyPid],
+  )
+  assert.equal(events.length, 1, '솔로 파티의 존재가 terra에 나가지 않는다')
+  assert.equal(events[0]?.data['from'], 'Draft')
+  assert.equal(events[0]?.data['to'], 'Recruiting')
+
+  // membership은 아직 못 낸다 — reason 열거에 등록에 해당하는 값이 없다.
+  // 지어내 보내면 FIELD_NOT_ALLOWED로 전부 거부되고 실패 큐만 쌓인다
+  const { rowCount: membership } = await pool.query(
+    "select 1 from outbox where type = 'society.party.membership' and subject = $1",
+    [partyPid],
+  )
+  assert.equal(membership, 0)
+})
+
+test('Q8-4 — 개인 파티는 종단 상태로 가지 않는다', async () => {
+  const created = (
+    await app.inject({
+      method: 'POST',
+      url: '/participants',
+      headers: operatorAuth(),
+      payload: { kind: 'person', displayName: '끝나지않는사람' },
+    })
+  ).json() as { id: string }
+
+  const { rows } = await pool.query<{ party_id: string }>(
+    "select party_id from party_role where filled_by = $1 and role_key = 'solo'",
+    [created.id],
+  )
+  const partyId = rows[0]?.party_id as string
+
+  // 종단 상태는 나가는 전이가 없어 영구다 — 솔로 파티가 갇히면 그 사람의
+  // 잔고도 함께 갇힌다. 계정을 끝내는 경로는 파기(S-3)이지 파티 전이가 아니다
+  const subject = `끝나지않는사람-${created.id}`
+  await app.inject({
+    method: 'POST',
+    url: '/identities',
+    headers: operatorAuth(),
+    payload: { issuer: process.env['OIDC_ISSUER'], subject, participantId: created.id },
+  })
+  const auth = { authorization: `Bearer ${mintToken(subject)}` }
+
+  const cancelled = await app.inject({
+    method: 'POST',
+    url: `/parties/${partyId}/transitions`,
+    headers: auth,
+    payload: { to: 'Cancelled' },
+  })
+  assert.equal(cancelled.statusCode, 409)
+
+  const { rows: still } = await pool.query<{ state: string }>(
+    'select state from party where id = $1',
+    [partyId],
+  )
+  assert.equal(still[0]?.state, 'Recruiting')
 })
 
 test('G-7 — 에이전트에게는 솔로 파티를 만들지 않는다', async () => {

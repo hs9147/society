@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { pool, transaction } from './db.js'
 import { DomainError } from './errors.js'
 import { spend } from './ledger.js'
+import { assertSpendable } from './party.js'
 
 /**
  * S-10 Contract Registry · Reputation.
@@ -81,6 +82,9 @@ export const hire = async (
       [partyId, actorRef],
     )
     if (rowCount === 0) throw new DomainError('그 파티의 역할 보유자가 아니다', 403)
+
+    // 끝난 파티에는 새 비용을 붙이지 않는다 (8차 답변 Q8-4 ③)
+    await assertSpendable(client, partyId)
 
     const id = randomUUID()
     await client

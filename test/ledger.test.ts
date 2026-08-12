@@ -306,6 +306,50 @@ test('파기 통지는 원장을 가명으로 남기고 신원을 끊은 뒤 200
   assert.equal(again.statusCode, 404)
 })
 
+test('mode 어휘는 셋이다 — family가 빠지면 가장 비싼 경로가 막힌다 (Q8-1)', async () => {
+  assert.deepEqual(Object.keys(SESSION_COST).sort(), ['deep', 'family', 'quick'])
+  assert.equal(SESSION_COST['family'], 20)
+
+  const actor = await makeActor(app, 'ledger-judy')
+  const subject = await subjectOf(actor.participantId)
+  await post('/ledger/purchase', { issuer: issuerUrl, subject, credits: 25 })
+
+  const charged = await post('/ledger/consume', {
+    issuer: issuerUrl,
+    subject,
+    mode: 'family',
+    sessionId: randomUUID(),
+    idempotencyKey: randomUUID(),
+  })
+  assert.equal(charged.statusCode, 200, 'family 경로가 막혀 있다')
+  assert.equal(charged.body['charged'], 20)
+})
+
+test('만료된 lot으로 되돌아간 몫을 따로 답한다 (Q8-2)', async () => {
+  const actor = await makeActor(app, 'ledger-kim')
+  const partyId = await soloPartyOf(actor.participantId)
+
+  // **살아 있을 때 차감했고 그 사이 lot이 만료됐다**는 상태를 세운다. 원장은
+  // append-only라 만료일을 나중에 밀 수 없으므로 결과 상태를 직접 적는다
+  const lot = randomUUID()
+  const sessionId = randomUUID()
+  await pool.query(
+    "insert into credit_lot (id, party_id, amount, expires_at) values ($1, $2, 5, now() - interval '1 day')",
+    [lot, partyId],
+  )
+  await pool.query(
+    `insert into credit_entry (id, party_id, lot_id, kind, amount, session_id)
+     values (gen_random_uuid(), $1, $2, 'consume', 3, $3)`,
+    [partyId, lot, sessionId],
+  )
+
+  const restored = await post('/ledger/refund', { sessionId, reason: 'safety_halt' })
+  assert.equal(restored.body['restored'], 3)
+  // 결과 자체는 옳다 — 차감이 없었어도 그 크레딧은 같은 날 만료됐다.
+  // 다만 "돌려받았다"고만 답하면 사실과 다르므로 쓸 수 없는 몫을 구분한다
+  assert.equal(restored.body['unusable'], 3)
+})
+
 test('만료된 몫이 얼마인지 답할 수 있다 — 쓸어 담는 배치 없이', async () => {
   const actor = await makeActor(app, 'ledger-ivan')
   const subject = await subjectOf(actor.participantId)
