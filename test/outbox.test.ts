@@ -240,6 +240,33 @@ test('Outbox 적재는 트랜잭션에 묶인다 — 롤백하면 행이 남지 
   assert.equal(rowCount, 0)
 })
 
+test('subject가 금지된 유형은 적재 자체가 막힌다 (X-1 · R8)', async () => {
+  // 시험이 아니라 적재 자리에서 막는다 — 부르는 자리를 하나 놓치면 시험은
+  // 조용하지만 이 자리를 지나지 않고 나가는 이벤트는 없다.
+  // 조용히 나가면 terra가 버리고 society는 emitted_at을 찍어 성공으로 읽는다
+  await assert.rejects(
+    transaction((client) =>
+      enqueue(client, 'society.agent.consult', pid('party', 'p1'), { channelKind: 'C1' }),
+    ),
+    /forbidden/,
+  )
+
+  // 반대 방향도 막는다 — 파티 단위 유형을 비우면 terra가 같은 이유로 거부한다
+  await assert.rejects(
+    transaction((client) => enqueue(client, 'society.party.transition', null, {})),
+    /파티 subject/,
+  )
+
+  const id = await transaction((client) =>
+    enqueue(client, 'society.agent.consult', null, { channelKind: 'C1' }),
+  )
+  const { rows } = await pool.query<{ subject: string | null }>(
+    'select subject from outbox where id = $1',
+    [id],
+  )
+  assert.equal(rows[0]?.subject, null)
+})
+
 test('전이 건수와 Outbox 적재 건수가 일치한다', async () => {
   const partyId = await runParty()
 

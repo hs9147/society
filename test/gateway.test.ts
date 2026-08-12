@@ -619,13 +619,21 @@ test('C1 자문은 72시간 창이 닫히기 전에는 발행되지 않는다', 
   })
   assert.ok((await judgeConsults(Date.now() + ADOPTION_WINDOW_MS + 1000)) > 0)
 
-  const { rows } = await pool.query<{ data: Record<string, unknown> }>(
-    `select data from outbox where type = 'society.agent.consult'
-       and subject = $1 order by id desc limit 1`,
-    [pid('party', party.partyId)],
+  // 이 자문이 가장 나중에 만들어졌고 발행은 created_at 순이므로 uuidv7이 가장 크다
+  const { rows } = await pool.query<{ data: Record<string, unknown>; subject: string | null }>(
+    `select data, subject from outbox where type = 'society.agent.consult'
+      order by id desc limit 1`,
   )
   assert.equal(rows[0]?.data['adopted'], true)
   assert.equal(rows[0]?.data['channelKind'], 'C1')
+
+  // **X-1** — 파티가 있어도 subject를 싣지 않는다. terra 규격이 이 유형에
+  // forbidden이라 실으면 C1 자문이 전부 거부되는데 society 쪽에서는 성공으로 보인다
+  assert.equal(rows[0]?.subject, null)
+  const { rowCount: leaked } = await pool.query(
+    "select 1 from outbox where type = 'society.agent.consult' and subject is not null",
+  )
+  assert.equal(leaked, 0, 'subject를 실은 자문 이벤트가 있다')
 
   // 두 번 발행하지 않는다
   assert.equal(await judgeConsults(Date.now() + ADOPTION_WINDOW_MS + 1000), 0)

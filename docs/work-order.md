@@ -493,7 +493,10 @@ society는 인위적 왕복 간격을 두지 않는다 — 속도 제한은 etho
 
 이 라운드에 society가 할 일은 **하나가 결함이고 나머지는 열려 있던 결정**이다.
 
-### S① `X-1` — `agent.consult`가 terra에 전부 거부된다
+### S① `X-1` — `agent.consult`가 terra에 전부 거부된다 → **완료**
+
+> **`subject`를 `null`로 고정했다.** 대조는 시험이 아니라 **`enqueue`가** 한다(`R8`) — 시험은 부르는 자리를 하나 놓치면 조용하지만 적재 자리를 지나지 않고 나가는 이벤트는 없다. `SUBJECT_RULE`이 **양방향으로** 튕기고(금지 유형에 실어도, 파티 유형을 비워도), 판정표가 계약 5종을 덮는지는 `test:pure`가 본다.
+> **그 표는 terra `EVENT_SPECS`의 복제본이다** — 정본은 terra이고, 이 표가 잡는 것은 society의 이탈이지 terra의 개정이 아니다.
 
 ```
 src/gateway.ts:694
@@ -526,7 +529,7 @@ terra `whitelist/1.2`는 이 유형에 **`subject: 'forbidden'`**이다. 이유�
 
 `reputationOf`가 `score: null`을 내고 있는 것은 맞는 처리다. 집계식이 정해지면 채운다. **함께 답할 것 하나** — **솔로 파티만 하는 참여자의 평판은 어디서 오는가.** `submitEvaluation`이 자기 자신을 막으므로 솔로 파티에서는 평가가 **구조적으로 0건**이다.
 
-딸린 결함: `Evaluating → Settling`이 **평가 0건에도 열린다.** `enqueueEvaluationSummary`가 `expectedCount: 0`으로 나가므로 terra는 "받을 것이 없었다"와 "받아야 했는데 못 받았다"를 구분한다 — **거기까지는 됐다.** 남은 것은 society 자신이 그 전이를 허용할 것인가다. **막든 기록하든, 침묵은 없앤다.**
+딸린 결함 — **이미 닫혔다**(`69d5cdd`, [구현 §5.8](implementation-order.md)): `Evaluating → Settling`이 **평가 0건에도 열린다.** `enqueueEvaluationSummary`가 `expectedCount: 0`으로 나가므로 terra는 "받을 것이 없었다"와 "받아야 했는데 못 받았다"를 구분한다 — **거기까지는 됐다.** 남은 것은 society 자신이 그 전이를 허용할 것인가다. **막든 기록하든, 침묵은 없앤다.** → **기록으로 닫았다.** 막으면 아무도 평가하지 않을 때 `Evaluating`에 갇혀 빠져나올 길이 없다 — 탈출구 없는 교착이 침묵보다 나쁘다. 전이할 때 `상호평가 n/m명 제출`(2명 미만이면 `대상이 아니다`)이 방에 남는다.
 
 ### S④ `D-18` — 파티에 에이전트를 들일 자격·주체
 

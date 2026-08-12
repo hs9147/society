@@ -25,6 +25,30 @@ export const M1_EMITTED: SocietyEventType[] = [
   'society.party.membership',
 ]
 
+/**
+ * 유형별 `subject` 판정 — **terra `EVENT_SPECS`의 복제본이다. 정본은 terra에 있다.**
+ *
+ * 복제인 줄 알면서 두는 이유: **어긋나도 society 쪽에서는 성공으로 보이기
+ * 때문이다.** 거부는 저장 전에 일어나 terra 실패 큐에만 쌓이고 `emitted_at`은
+ * 찍힌다 — 아무도 보지 않으면 그 유형의 지표가 조용히 빈다. `X-1`이 정확히
+ * 그렇게 났다: `agent.consult`가 C1에서 `subject`를 싣는 바람에 **파티 채널의
+ * 자문이 전부 버려지고 있었다.**
+ *
+ * **이 표가 잡는 것은 society의 이탈이지 terra의 개정이 아니다.** terra가 규칙을
+ * 바꾸면 여기도 함께 고쳐야 하고, 그 신호는 이 표가 주지 못한다 — 그래서 값마다
+ * 근거를 적어 둔다.
+ */
+export const SUBJECT_RULE: Record<SocietyEventType, 'party' | 'forbidden'> = {
+  // 셋 다 파티 단위 사건이다 (IR-2 §5.2.2 대조에서 일치 확인)
+  'society.party.transition': 'party',
+  'society.party.membership': 'party',
+  'society.recruitment': 'party',
+  'society.evaluation.completed': 'party',
+  // **파티에 속하지 않는 채널에서도 발생하므로 금지다** — terra 규격의 근거 그대로.
+  // C2~C4 자문에는 실을 파티가 없고, 있을 때만 싣는 것은 규격이 허용하지 않는다
+  'society.agent.consult': 'forbidden',
+}
+
 /** CloudEvents 1.0 구조화 모드 */
 export type Envelope = {
   specversion: '1.0'
@@ -49,6 +73,17 @@ export const enqueue = async (
   subject: string | null,
   data: Record<string, unknown>,
 ): Promise<string> => {
+  // 시험이 아니라 **여기서** 막는다 (`R8`). 시험은 부르는 자리를 하나 놓치면
+  // 조용하지만, 이 자리를 지나지 않고 나가는 이벤트는 없다.
+  // 터뜨리는 편이 낫다 — 조용히 나가면 terra가 버리고 우리는 성공으로 읽는다
+  const rule = SUBJECT_RULE[type]
+  if (rule === 'forbidden' && subject !== null) {
+    throw new Error(`${type}은 subject를 싣지 않는다 — terra 규격이 forbidden이다`)
+  }
+  if (rule === 'party' && subject === null) {
+    throw new Error(`${type}은 파티 subject를 싣는다 — 비우면 terra가 거부한다`)
+  }
+
   const id = uuidv7()
   await client.query(
     'insert into outbox (id, type, subject, data) values ($1, $2, $3, $4)',
