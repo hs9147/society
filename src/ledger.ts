@@ -1,0 +1,356 @@
+import { randomUUID } from 'node:crypto'
+import type { PoolClient } from 'pg'
+import { transaction } from './db.js'
+import { DomainError } from './errors.js'
+import { SOLO_ROLE_KEY } from './party.js'
+import { pid } from './pseudonym.js'
+
+/**
+ * `①-3` 크레딧 원장 — **society가 받는 쪽이다** (IR-2 §2).
+ *
+ * ethos가 호출자이고 chofam이 발행 통지를 보낸다. 네 경로가 전부 여기 닿는다.
+ *
+ * **하지 않는 것:** 금액(원화)을 보지 않는다. chofam이 수량만 주고 만료는
+ * society가 붙인다 — 돈을 보는 곳과 크레딧을 세는 곳을 겹치지 않는다.
+ */
+
+/**
+ * 가격표. **society가 가진다** — 부르는 쪽이 값을 정하면 원장이 자기가 모르는
+ * 금액을 찍는다(IR-2 계약).
+ *
+ * **값은 가정이다.** ethos가 지금 쓰는 값을 인용된 자료에서 읽었다 — 리허설
+ * 실측이 `quick` 세션에 `-1`이었고, 크레딧 부족 오류 문안이 *"깊은 결정 5"*다.
+ * **계약으로 확인받은 숫자가 아니다.** 틀리면 이 표만 고친다.
+ */
+export const SESSION_COST: Record<string, number> = { quick: 1, deep: 5 }
+
+/** 발행 크레딧의 수명. chofam은 수량만 주므로 만료는 여기서 붙는다 */
+export const LOT_LIFETIME_MONTHS = 12
+
+const costOf = (mode: string): number => {
+  const cost = SESSION_COST[mode]
+  // 모르는 mode에 값을 지어내지 않는다 — 지어낸 값으로 찍은 차감은 되돌릴 근거가 없다
+  if (cost === undefined) throw new DomainError(`가격표에 없는 mode다: ${mode}`, 400)
+  return cost
+}
+
+/**
+ * `(issuer, subject)` → 부담 파티.
+ *
+ * **접합 키가 `(issuer, subject)`인 이유:** 파티를 아는 곳이 둘이 되면
+ * `①-3`이 없애려던 것이 축에서 다시 생긴다. 부르는 쪽은 `party_id`를 주지
+ * 않고, 파티로 푸는 것이 society 몫이다(IR-2 계약).
+ */
+const bearingPartyOf = async (
+  client: PoolClient,
+  issuer: string,
+  subject: string,
+): Promise<{ participantId: string; partyId: string }> => {
+  const { rows } = await client.query<{ participant_id: string; party_id: string | null }>(
+    `select i.participant_id, r.party_id
+       from identity i
+       left join party_role r on r.filled_by = i.participant_id::text and r.role_key = $3
+      where i.issuer = $1 and i.subject = $2`,
+    [issuer, subject, SOLO_ROLE_KEY],
+  )
+  const row = rows[0]
+  if (!row) throw new DomainError('연결된 신원이 없다', 404)
+  // G-7 이후로는 사람에게 반드시 있다. 없으면 등록 경로가 깨진 것이라 숨기지 않는다
+  if (!row.party_id) throw new DomainError('그 참여자의 솔로 파티가 없다', 409)
+  return { participantId: row.participant_id, partyId: row.party_id }
+}
+
+type LotBalance = { id: string; remaining: number }
+
+/**
+ * 살아 있는 lot을 **만료가 이른 순으로** 준다.
+ *
+ * 늦게 만료되는 것부터 쓰면 이른 것이 만료로 사라진다 — 사용자가 조용히
+ * 잃는다. 잔량은 저장하지 않고 원장에서 계산한다(추가 전용).
+ */
+const liveLots = async (client: PoolClient, partyId: string): Promise<LotBalance[]> => {
+  const { rows } = await client.query<{ id: string; remaining: string }>(
+    `select l.id,
+            l.amount - coalesce(
+              sum(case when e.kind = 'consume' then e.amount else -e.amount end), 0
+            ) as remaining
+       from credit_lot l
+       left join credit_entry e on e.lot_id = l.id
+      where l.party_id = $1 and l.expires_at > now()
+      group by l.id, l.amount, l.expires_at
+     having l.amount - coalesce(
+              sum(case when e.kind = 'consume' then e.amount else -e.amount end), 0
+            ) > 0
+      order by l.expires_at, l.id`,
+    [partyId],
+  )
+  return rows.map((row) => ({ id: row.id, remaining: Number(row.remaining) }))
+}
+
+export const balanceOf = async (partyId: string): Promise<number> =>
+  transaction(async (client) => {
+    const lots = await liveLots(client, partyId)
+    return lots.reduce((sum, lot) => sum + lot.remaining, 0)
+  })
+
+export type LotView = { lotId: string; remaining: number; expiresAt: Date; expired: boolean }
+export type CreditView = { partyId: string; balance: number; expired: number; lots: LotView[] }
+
+/**
+ * 잔고와 **만료된 몫**을 함께 준다 — *"언제 얼마가 만료됐는가"*에 답하는 자리다.
+ *
+ * **만료를 쓸어 담는 배치를 두지 않는다.** 만료된 lot에서는 차감이 일어날 수
+ * 없으므로(`liveLots`가 거른다) **만료 시점의 잔량이 곧 지금의 잔량이다.**
+ * 파생되는 값을 원장에 또 적으면 정본이 둘이 되어 반드시 어긋난다.
+ *
+ * 여기 걸리는 미결 하나: **만료된 lot으로 환원이 들어오면 그 크레딧은 되살아나지
+ * 않는다.** 계약이 *"빠져나간 lot 그대로"*이므로 그렇게 되는데, 사용자 쪽에서는
+ * 조용히 잃는 것이다 — 8차 질의서 `Q8-2`.
+ */
+export const creditsOf = async (partyId: string): Promise<CreditView> =>
+  transaction(async (client) => {
+    const { rows } = await client.query<{
+      id: string
+      remaining: string
+      expires_at: Date
+      expired: boolean
+    }>(
+      `select l.id, l.expires_at, l.expires_at <= now() as expired,
+              l.amount - coalesce(
+                sum(case when e.kind = 'consume' then e.amount else -e.amount end), 0
+              ) as remaining
+         from credit_lot l
+         left join credit_entry e on e.lot_id = l.id
+        where l.party_id = $1
+        group by l.id, l.amount, l.expires_at
+        order by l.expires_at, l.id`,
+      [partyId],
+    )
+
+    const lots = rows.map((row) => ({
+      lotId: row.id,
+      remaining: Number(row.remaining),
+      expiresAt: row.expires_at,
+      expired: row.expired,
+    }))
+    const sum = (only: boolean): number =>
+      lots.filter((lot) => lot.expired === only).reduce((total, lot) => total + lot.remaining, 0)
+
+    return { partyId, balance: sum(false), expired: sum(true), lots }
+  })
+
+export type ConsumeInput = {
+  issuer: string
+  subject: string
+  mode: string
+  sessionId: string
+  idempotencyKey: string
+}
+
+export type ConsumeResult = {
+  partyId: string
+  charged: number
+  balance: number
+  /** 같은 멱등 키가 다시 왔다 — 새로 차감하지 않고 그때 것을 돌려준다 */
+  replayed: boolean
+}
+
+/**
+ * 파티 잔고에서 뺀다. **차감 단위는 하나다** — 자문이든 고용이든 파티가
+ * 유일한 소비 주체이므로 가르지 않는다(IR-2 §3).
+ *
+ * 부르는 쪽이 트랜잭션을 준다. 고용은 고용 기록과 차감이 같은 트랜잭션이어야
+ * "모자라면 고용이 시작되지 않는다"가 성립한다.
+ */
+export const spend = async (
+  client: PoolClient,
+  partyId: string,
+  amount: number,
+  meta: { sessionId?: string; idempotencyKey?: string; reason?: string },
+): Promise<{ charged: number; balance: number; replayed: boolean }> => {
+  // 같은 파티의 동시 차감을 줄 세운다 — 두 소비가 같은 lot의 잔량을 함께 읽으면
+  // 합쳐서 잔량보다 많이 나갈 수 있다
+  await client.query('select 1 from party where id = $1 for update', [partyId])
+
+  if (meta.idempotencyKey) {
+    const { rows } = await client.query<{ amount: string }>(
+      "select amount from credit_entry where idempotency_key = $1 and kind = 'consume'",
+      [meta.idempotencyKey],
+    )
+    if (rows.length > 0) {
+      const charged = rows.reduce((sum, row) => sum + Number(row.amount), 0)
+      const lots = await liveLots(client, partyId)
+      return {
+        charged,
+        balance: lots.reduce((sum, lot) => sum + lot.remaining, 0),
+        replayed: true,
+      }
+    }
+  }
+
+  const lots = await liveLots(client, partyId)
+  const available = lots.reduce((sum, lot) => sum + lot.remaining, 0)
+  if (available < amount) throw new DomainError('크레딧이 부족하다', 402)
+
+  let left = amount
+  for (const lot of lots) {
+    if (left === 0) break
+    const take = Math.min(left, lot.remaining)
+    await client.query(
+      `insert into credit_entry
+         (id, party_id, lot_id, kind, amount, session_id, idempotency_key, reason)
+       values ($1, $2, $3, 'consume', $4, $5, $6, $7)`,
+      [
+        randomUUID(),
+        partyId,
+        lot.id,
+        take,
+        meta.sessionId ?? null,
+        meta.idempotencyKey ?? null,
+        meta.reason ?? null,
+      ],
+    )
+    left -= take
+  }
+
+  return { charged: amount, balance: available - amount, replayed: false }
+}
+
+/**
+ * `S-1` 차감 — ethos 세션 시작 하나가 부르는 자리다(`L-1`).
+ *
+ * 멱등 키는 **하나**로 온다. `:index` 접미는 lot 분할의 일부이고 그 분할은
+ * 이제 society 안의 일이므로, 여러 행이 같은 키를 공유한다.
+ */
+export const consume = async (input: ConsumeInput): Promise<ConsumeResult> => {
+  const cost = costOf(input.mode)
+
+  return transaction(async (client) => {
+    const { partyId } = await bearingPartyOf(client, input.issuer, input.subject)
+    const spent = await spend(client, partyId, cost, {
+      sessionId: input.sessionId,
+      idempotencyKey: input.idempotencyKey,
+    })
+    return { partyId, ...spent }
+  })
+}
+
+export type RefundReason = 'safety_halt' | 'session_creation_failed'
+
+export type RefundResult = { partyId: string; restored: number; replayed: boolean }
+
+/**
+ * `S-2` 환원 — **금액을 받지 않는다.**
+ *
+ * 금액만 받으면 어느 lot으로 되돌릴지가 정해지지 않아 **만료일이 어긋난다** —
+ * 사용자가 만료를 조용히 벌거나 잃는다(IR-2 계약). 그래서 **빠져나간 lot
+ * 그대로** 되돌린다.
+ */
+export const refund = async (sessionId: string, reason: RefundReason): Promise<RefundResult> =>
+  transaction(async (client) => {
+    const { rows } = await client.query<{
+      party_id: string
+      lot_id: string
+      kind: string
+      amount: string
+    }>(
+      'select party_id, lot_id, kind, amount from credit_entry where session_id = $1',
+      [sessionId],
+    )
+    if (rows.length === 0) throw new DomainError('그 세션의 차감이 없다', 404)
+
+    const partyId = rows[0]?.party_id as string
+    await client.query('select 1 from party where id = $1 for update', [partyId])
+
+    // lot마다 아직 안 돌아간 만큼만 되돌린다. 두 번 청해도 두 번 돌아가지 않는다
+    const outstanding = new Map<string, number>()
+    for (const row of rows) {
+      const signed = row.kind === 'consume' ? Number(row.amount) : -Number(row.amount)
+      outstanding.set(row.lot_id, (outstanding.get(row.lot_id) ?? 0) + signed)
+    }
+
+    let restored = 0
+    for (const [lotId, amount] of outstanding) {
+      if (amount <= 0) continue
+      await client.query(
+        `insert into credit_entry
+           (id, party_id, lot_id, kind, amount, session_id, reason)
+         values ($1, $2, $3, 'refund', $4, $5, $6)`,
+        [randomUUID(), partyId, lotId, amount, sessionId, reason],
+      )
+      restored += amount
+    }
+
+    return { partyId, restored, replayed: restored === 0 }
+  })
+
+export type GrantResult = { partyId: string; lotId: string; expiresAt: Date }
+
+/**
+ * `S-4` 발행 통지(`E⑥`) — **chofam에서 온다. 참여자와 크레딧 수량뿐이다.**
+ *
+ * **금액을 보지 않는다.** 결제는 chofam의 일이고 원장은 크레딧을 센다.
+ */
+export const grant = async (
+  issuer: string,
+  subject: string,
+  credits: number,
+): Promise<GrantResult> => {
+  if (!Number.isInteger(credits) || credits <= 0) {
+    throw new DomainError('크레딧 수량은 양의 정수다', 400)
+  }
+
+  return transaction(async (client) => {
+    const { partyId } = await bearingPartyOf(client, issuer, subject)
+    const lotId = randomUUID()
+    const { rows } = await client.query<{ expires_at: Date }>(
+      `insert into credit_lot (id, party_id, amount, expires_at)
+       values ($1, $2, $3, now() + make_interval(months => $4))
+       returning expires_at`,
+      [lotId, partyId, credits, LOT_LIFETIME_MONTHS],
+    )
+    return { partyId, lotId, expiresAt: rows[0]?.expires_at as Date }
+  })
+}
+
+export type ErasureResult = { partyPid: string; held: number }
+
+/**
+ * `S-3` 파기 통지 — **늦는 것 자체가 위반이다.**
+ *
+ * ethos는 `200`을 받기 전에는 `users`를 지우지 못하고, 지우면 `identity_links`가
+ * 사라져 `(issuer, subject)` 복원이 불가능해진다. 계정 파기에 법정 기한이
+ * 걸려 있으므로 **가용성이 완료 기준에 든다.**
+ *
+ * **원장은 남기고 사람은 지운다.** 금전 기록은 법정 보존 대상이므로 가명으로
+ * 옮기고, 신원 매핑과 표시 이름을 없앤다 — 그 시점부터 되돌아갈 길이 끊긴다.
+ *
+ * **참여자 행 자체는 지우지 않는다.** 메시지·전이 증적이 그것을 참조하고,
+ * 증적은 append-only다. 지우면 증적이 증적 구실을 못 한다.
+ */
+export const erase = async (issuer: string, subject: string): Promise<ErasureResult> =>
+  transaction(async (client) => {
+    const { participantId, partyId } = await bearingPartyOf(client, issuer, subject)
+    const partyPid = pid('party', partyId)
+
+    const { rowCount: lots } = await client.query(
+      `insert into credit_legal_hold (id, party_pid, kind, amount, occurred_at)
+       select gen_random_uuid(), $2, 'purchase', amount, created_at
+         from credit_lot where party_id = $1`,
+      [partyId, partyPid],
+    )
+    const { rowCount: entries } = await client.query(
+      `insert into credit_legal_hold (id, party_pid, kind, amount, occurred_at)
+       select gen_random_uuid(), $2, kind, amount, created_at
+         from credit_entry where party_id = $1`,
+      [partyId, partyPid],
+    )
+
+    await client.query('delete from identity where issuer = $1 and subject = $2', [issuer, subject])
+    await client.query('update participant set display_name = $2 where id = $1', [
+      participantId,
+      pid('participant', participantId),
+    ])
+
+    return { partyPid, held: (lots ?? 0) + (entries ?? 0) }
+  })

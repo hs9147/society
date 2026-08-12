@@ -59,6 +59,17 @@ export const config = {
     return process.env['AGENT_SERVICE_TOKEN']
   },
 
+  /**
+   * 원장 수신 4경로를 부르는 쪽(ethos·chofam)의 공유 비밀.
+   *
+   * **`B5`(Dex 서비스 계정 축)가 이것을 대체한다.** 그때까지는 발신 측
+   * `TERRA_INGEST_TOKEN`과 같은 관례로 둔다. 없으면 경로가 열리지 않는다 —
+   * 인증 없는 원장 표면이 배포에 존재하지 않게 한다
+   */
+  get ledgerToken(): string | undefined {
+    return process.env['LEDGER_INGEST_TOKEN']
+  },
+
   // 독립 발급자(초기 Dex). society는 IdP가 아니고 이 발급자의 서명만 확인한다 (D-2)
   get oidcIssuer(): string {
     return required('OIDC_ISSUER')
