@@ -72,6 +72,14 @@ test('발행 통지는 수량만 받고 12개월 만료를 붙인다 (S-4)', asy
   assert.equal(granted.statusCode, 201)
   assert.equal(granted.body['partyId'], await soloPartyOf(alice.participantId))
 
+  // 적립자를 남긴다 — 적립 시점에만 알 수 있고 사후에 복원되지 않는다.
+  // afo 입력 계약(`CreditLot.participantPid`)이 요구하는 값이다 (9차 답변 Q9-1)
+  const { rows: lot } = await pool.query<{ accrued_by: string }>(
+    'select accrued_by from credit_lot where id = $1',
+    [granted.body['lotId']],
+  )
+  assert.equal(lot[0]?.accrued_by, alice.participantId)
+
   // 만료는 society가 붙인다 — chofam은 수량만 준다
   const expires = new Date(granted.body['expiresAt'] as string)
   const months = (expires.getTime() - Date.now()) / (1000 * 60 * 60 * 24 * 30)

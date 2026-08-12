@@ -162,10 +162,14 @@ export const buildServer = (): FastifyInstance => {
     return reply.code(204).send()
   })
 
-  // 채널 내 참여자별 명시적 확인 (D-9). 외부 전자서명 연동은 비추진이다
+  // 채널 내 참여자별 명시적 확인 (D-9). 외부 전자서명 연동은 비추진이다.
+  // contractId를 주면 그 계약에 대한 확인이다 — 없으면 파티 단위 확인이고,
+  // 그것이 Contracting → Executing 게이트가 보는 것이다 (9차 답변 Q9-3 ⓐ)
   app.post('/parties/:partyId/confirmations', async (request, reply) => {
     const { partyId } = request.params as { partyId: string }
-    await confirm(partyId, await actorOf(request))
+    const body = (request.body ?? {}) as Record<string, unknown>
+    const contractId = isNonEmptyString(body['contractId']) ? body['contractId'] : undefined
+    await confirm(partyId, await actorOf(request), contractId)
     return reply.code(204).send()
   })
 
@@ -248,20 +252,21 @@ export const buildServer = (): FastifyInstance => {
 
     // 단가는 계약의 필수 항목이나 종전 계약에는 없다 — 고용을 여는 자리에서 막는다
     const unitPrice = typeof body['unitPrice'] === 'number' ? body['unitPrice'] : undefined
-    const id = await registerContract(partyId, document.ref, document.hash, unitPrice)
+    // 에이전트를 계약이 갖는다 — 없으면 파티 자신의 계약이다
+    const agentRef = isNonEmptyString(body['agentRef']) ? body['agentRef'] : undefined
+    const id = await registerContract(partyId, document.ref, document.hash, unitPrice, agentRef)
     return reply.code(201).send({ id })
   })
 
-  // 고용 개시 — 계약 단가만큼 파티 잔고가 줄고, 모자라면 시작되지 않는다 (IR-2 §3)
+  // 고용 개시 — 계약 단가만큼 파티 잔고가 줄고, 모자라면 시작되지 않는다 (IR-2 §3).
+  // **에이전트는 계약에서 나온다** — 따로 받으면 전원이 확인한 계약 하나로
+  // 아무도 확인하지 않은 에이전트를 들일 수 있다 (9차 답변 Q9-3 ⓑ)
   app.post('/parties/:partyId/employments', async (request, reply) => {
     const { partyId } = request.params as { partyId: string }
     const body = (request.body ?? {}) as Record<string, unknown>
-    if (!isNonEmptyString(body['agentRef'])) throw new DomainError('agentRef가 없다', 400)
     if (!isNonEmptyString(body['contractId'])) throw new DomainError('contractId가 없다', 400)
 
-    return reply
-      .code(201)
-      .send(await hire(partyId, body['agentRef'], body['contractId'], await actorOf(request)))
+    return reply.code(201).send(await hire(partyId, body['contractId'], await actorOf(request)))
   })
 
   app.get('/parties/:partyId/contracts', async (request, reply) => {

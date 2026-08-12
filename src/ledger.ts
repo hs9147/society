@@ -96,7 +96,14 @@ export const balanceOf = async (partyId: string): Promise<number> =>
     return lots.reduce((sum, lot) => sum + lot.remaining, 0)
   })
 
-export type LotView = { lotId: string; remaining: number; expiresAt: Date; expired: boolean }
+export type LotView = {
+  lotId: string
+  remaining: number
+  expiresAt: Date
+  expired: boolean
+  /** 누가 적립한 몫인가 (`017` 이전 lot에는 없다) */
+  accruedBy: string | null
+}
 export type CreditView = { partyId: string; balance: number; expired: number; lots: LotView[] }
 
 /**
@@ -117,15 +124,16 @@ export const creditsOf = async (partyId: string): Promise<CreditView> =>
       remaining: string
       expires_at: Date
       expired: boolean
+      accrued_by: string | null
     }>(
-      `select l.id, l.expires_at, l.expires_at <= now() as expired,
+      `select l.id, l.expires_at, l.accrued_by, l.expires_at <= now() as expired,
               l.amount - coalesce(
                 sum(case when e.kind = 'consume' then e.amount else -e.amount end), 0
               ) as remaining
          from credit_lot l
          left join credit_entry e on e.lot_id = l.id
         where l.party_id = $1
-        group by l.id, l.amount, l.expires_at
+        group by l.id, l.amount, l.expires_at, l.accrued_by
         order by l.expires_at, l.id`,
       [partyId],
     )
@@ -135,6 +143,7 @@ export const creditsOf = async (partyId: string): Promise<CreditView> =>
       remaining: Number(row.remaining),
       expiresAt: row.expires_at,
       expired: row.expired,
+      accruedBy: row.accrued_by,
     }))
     const sum = (only: boolean): number =>
       lots.filter((lot) => lot.expired === only).reduce((total, lot) => total + lot.remaining, 0)
@@ -314,6 +323,7 @@ export const refund = async (sessionId: string, reason: RefundReason): Promise<R
 
 export type GrantResult = { partyId: string; lotId: string; expiresAt: Date }
 
+
 /**
  * `S-4` 발행 통지(`E⑥`) — **chofam에서 온다. 참여자와 크레딧 수량뿐이다.**
  *
@@ -329,13 +339,15 @@ export const grant = async (
   }
 
   return transaction(async (client) => {
-    const { partyId } = await bearingPartyOf(client, issuer, subject)
+    // 적립자를 여기서 남긴다 — 적립 시점에만 알 수 있고 사후에 복원되지 않는다.
+    // ②(공통 비용)와 무관하게 afo 입력 계약이 `participantPid`를 요구한다
+    const { partyId, participantId } = await bearingPartyOf(client, issuer, subject)
     const lotId = randomUUID()
     const { rows } = await client.query<{ expires_at: Date }>(
-      `insert into credit_lot (id, party_id, amount, expires_at)
-       values ($1, $2, $3, now() + make_interval(months => $4))
+      `insert into credit_lot (id, party_id, amount, expires_at, accrued_by)
+       values ($1, $2, $3, now() + make_interval(months => $4), $5)
        returning expires_at`,
-      [lotId, partyId, credits, LOT_LIFETIME_MONTHS],
+      [lotId, partyId, credits, LOT_LIFETIME_MONTHS, participantId],
     )
     return { partyId, lotId, expiresAt: rows[0]?.expires_at as Date }
   })
