@@ -53,7 +53,7 @@ before(async () => {
             version: '2.1.0',
             capabilities: {
               extensions: [
-                { uri: 'https://cho-fam.web.app/ans/v1', params: { name: 'stub.chofam.ans' } },
+                { uri: 'https://cho-fam.com/ans/v1', params: { name: 'stub.chofam.ans' } },
               ],
             },
           }),

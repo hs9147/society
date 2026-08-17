@@ -41,9 +41,9 @@
 
 ①(사본)은 지적된 그 이유로 피한다 — "정본은 어디"를 명시해도 **사본은 어긋나는 순간부터 조용히 거짓말을 한다.** ②(egress 허용)는 인프라 소관이라 이 회신이 정할 수 없다 — 주관자 선택지로 남긴다. **③이 어긋남 반경이 가장 작다**: 클라이언트가 소비하는 계약 표면만 옮긴다.
 
-> **정본:** `https://cho-fam.web.app/ans/ans-spec` (chofam `ea93bab` 시점 발췌. 어긋나면 정본이 이긴다)
+> **정본:** `https://cho-fam.com/ans/ans-spec` (chofam `ea93bab` 시점 발췌. 어긋나면 정본이 이긴다)
 
-**베이스** `https://cho-fam.web.app/api/ans` · **인증 없음** · `GET /resolve?name=<이름>`
+**베이스** `https://cho-fam.com/api/ans` · **인증 없음** · `GET /resolve?name=<이름>`
 
 ```jsonc
 // 200 — 정상 (신호가 있어도 같은 형태. signals만 채워진다)
