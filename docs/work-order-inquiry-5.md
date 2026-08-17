@@ -72,7 +72,7 @@
 
 [IR-1 §3](implementation-order.md)이 왕복 리허설을 **society가 주관**한다고 했고 스크립트는 만들었다(`pnpm rehearsal`). 실행이 남았다.
 
-**이 세션에는 society 저장소만 붙어 있다.** mentor·ethos·afo에 접근할 수 없고 `cho-fam.web.app`은 실행 환경의 egress 프록시에서 차단된다. **상대를 로컬 기동할 수 없어 IR-1 ①을 이 안에서 닫을 수 없다.**
+**이 세션에는 society 저장소만 붙어 있다.** mentor·ethos·afo에 접근할 수 없고 `cho-fam.com`은 실행 환경의 egress 프록시에서 차단된다. **상대를 로컬 기동할 수 없어 IR-1 ①을 이 안에서 닫을 수 없다.**
 
 지금 돌리면 이렇게 나온다 — 무엇이 막혔는지는 정확히 말한다.
 

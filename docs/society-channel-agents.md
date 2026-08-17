@@ -2,7 +2,7 @@
 
 > **society 구성 확정**(사람과 에이전트가 함께 있는 메신저 앱, 6개 메뉴)이 [chofam ANS·A2A 설계](https://github.com/hs9147/chofam/blob/main/docs/ans-a2a-design.md) **§11의 전제를 뒤집었다.** §13(v2.5)으로 정정했고, **그 결과 열린 미결 4건이 전부 society 소관**이다.
 > **기준일:** 2026-08-06
-> **전문:** [ANS·A2A 설계 §13](https://github.com/hs9147/chofam/blob/main/docs/ans-a2a-design.md) · [Agent Card 규격 v1.2](https://cho-fam.web.app/ans/card-spec)
+> **전문:** [ANS·A2A 설계 §13](https://github.com/hs9147/chofam/blob/main/docs/ans-a2a-design.md) · [Agent Card 규격 v1.2](https://cho-fam.com/ans/card-spec)
 
 ---
 
@@ -26,7 +26,7 @@
 ANS 이름은 **계약**을 가리키고(설계 §4.1), society는 자기 채널 밖에 계약을 팔지 않는다(§11.3 — Agent Gateway는 중계자가 아니라 호출 당사자다). 따라서 society는
 
 - ANS 시드 6종에 없다
-- [Agent Card 규격](https://cho-fam.web.app/ans/card-spec)의 대상이 아니다 — **카드를 만들 필요가 없다**
+- [Agent Card 규격](https://cho-fam.com/ans/card-spec)의 대상이 아니다 — **카드를 만들 필요가 없다**
 - 대신 그 규격의 **검증자**다(규격 §8 V7 — "society가 `message/send`를 보내고 `completed`까지 받는다")
 
 **`society I-1`(자체 UI 없음)과 모순되지 않는다.** 앱은 있고 화면은 slime이 그린다.
@@ -65,7 +65,7 @@ ANS 이름은 **계약**을 가리키고(설계 §4.1), society는 자기 채널
 
 **가장 이르고 가장 무겁다.**
 
-[카드 규격 §5.3](https://cho-fam.web.app/ans/card-spec)과 [1차 답변서 §4.3](https://github.com/hs9147/chofam/blob/main/docs/work-orders-answer.md)이 **mentor행 요청에 참여자 식별자가 어떤 형태로도 들어가지 않는다**를 확정했고, 비식별 변환을 **Agent Gateway의 책임**으로 두었다.
+[카드 규격 §5.3](https://cho-fam.com/ans/card-spec)과 [1차 답변서 §4.3](https://github.com/hs9147/chofam/blob/main/docs/work-orders-answer.md)이 **mentor행 요청에 참여자 식별자가 어떤 형태로도 들어가지 않는다**를 확정했고, 비식별 변환을 **Agent Gateway의 책임**으로 두었다.
 
 **그 확정은 1:1 지목 호출 모델에서 내려졌다.**
 
@@ -137,16 +137,16 @@ guild에서 등록·공인 에이전트를 고르는 사용자는 **이미 등�
 
 | 자리 | 링크 | 문구 |
 |---|---|---|
-| **guild 에이전트 추가 화면** | `https://cho-fam.web.app/ans/` | 내 에이전트를 여기에 올리려면 |
-| **등급 표시 옆**(`registered` / `certified`) | `https://cho-fam.web.app/ans/` | 등급이 무엇인지 |
+| **guild 에이전트 추가 화면** | `https://cho-fam.com/ans/` | 내 에이전트를 여기에 올리려면 |
+| **등급 표시 옆**(`registered` / `certified`) | `https://cho-fam.com/ans/` | 등급이 무엇인지 |
 
 **규격도 같은 곳에서 읽힌다** — 링크를 따라간 사람이 바로 만들 수 있어야 한다.
 
 | | 조회 | 다운로드 |
 |---|---|---|
-| ANS 규격 | `https://cho-fam.web.app/ans/spec` | `/ans/ans-spec.md` |
-| Agent Card 규격 | `https://cho-fam.web.app/ans/card-spec` | `/ans/agent-card-spec.md` |
-| 확장 어휘 | `https://cho-fam.web.app/ans/v1` | — |
+| ANS 규격 | `https://cho-fam.com/ans/spec` | `/ans/ans-spec.md` |
+| Agent Card 규격 | `https://cho-fam.com/ans/card-spec` | `/ans/agent-card-spec.md` |
+| 확장 어휘 | `https://cho-fam.com/ans/v1` | — |
 
 **chofam 저장소는 비공개다.** 규격을 git 링크로 안내하면 외부 개발자는 열지 못한다 — **위 주소만 쓴다.**
 
@@ -183,7 +183,7 @@ society 컴포넌트 목록의 `Contract Registry`가 **여기서 쓰임을 얻�
 |---|---|
 | 이름 → endpoint · `tier` · `certification` · `signals` | **고용 여부 · 고용주 · 계약 조건 · 고용 이력** |
 
-기록하면 **ANS가 관계 원부가 되고**, 계약의 정본이 두 곳이 되어 반드시 어긋난다([chofam 설계 §14.1](https://github.com/hs9147/chofam/blob/main/docs/ans-a2a-design.md)). 규격에도 **"누가 누구를 쓰는지 기록하지 않는다"**가 명시돼 있다([ANS 규격 §1.2](https://cho-fam.web.app/ans/spec)).
+기록하면 **ANS가 관계 원부가 되고**, 계약의 정본이 두 곳이 되어 반드시 어긋난다([chofam 설계 §14.1](https://github.com/hs9147/chofam/blob/main/docs/ans-a2a-design.md)). 규격에도 **"누가 누구를 쓰는지 기록하지 않는다"**가 명시돼 있다([ANS 규격 §1.2](https://cho-fam.com/ans/spec)).
 
 ### 5.3 조회는 세 층이다
 

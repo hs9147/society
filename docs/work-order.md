@@ -59,7 +59,7 @@ TypeScript. 웹 프레임워크는 선택 사항이며 확정 대상이 아니�
 - **폐기 전제다.** 출시 표면은 slime이며(I-1) 최소 웹 뷰는 검증 수단이다 — 키우지 않는다
 - → **완료:** 전이 명령이 UI Intent로 노출되고, 최소 웹 뷰로 S-3의 전 과정을 구동할 수 있다
 
-> **M3에 UI 계약 항목이 하나 더 붙는다** — 에이전트 추가 화면과 등급 표시 옆에 **개발자 페이지 링크**(`https://cho-fam.web.app/ans/`)를 둔다. 자기 에이전트를 목록에 올리려는 사람에게 앱이 막다른 길이기 때문이다. society가 할 일은 **UI 계약에 항목을 넣는 것**이지 화면을 그리는 것이 아니다(I-1). **D-18과 함께 정해진다** — 파티에 들일 자격이 등록인지 공인인지가 정해져야 링크 옆 문구가 맞는다.
+> **M3에 UI 계약 항목이 하나 더 붙는다** — 에이전트 추가 화면과 등급 표시 옆에 **개발자 페이지 링크**(`https://cho-fam.com/ans/`)를 둔다. 자기 에이전트를 목록에 올리려는 사람에게 앱이 막다른 길이기 때문이다. society가 할 일은 **UI 계약에 항목을 넣는 것**이지 화면을 그리는 것이 아니다(I-1). **D-18과 함께 정해진다** — 파티에 들일 자격이 등록인지 공인인지가 정해져야 링크 옆 문구가 맞는다.
 
 ### S-3 Party Service — 상태 기계
 
@@ -608,7 +608,7 @@ terra `whitelist/1.2`는 이 유형에 **`subject: 'forbidden'`**이다. 이유�
 
 > **주관자:** *"chofam ANS는 기술 언어로, society는 사용자 언어로 표현."*
 
-[용어 구분 §8](https://cho-fam.web.app/ans/vocabulary)에 넣었다. **society가 사용자 언어의 정본 표현을 내고, 표면은 변환하지 않는다**(`V-4`).
+[용어 구분 §8](https://cho-fam.com/ans/vocabulary)에 넣었다. **society가 사용자 언어의 정본 표현을 내고, 표면은 변환하지 않는다**(`V-4`).
 
 **근거는 `P-5`다** — society만 사용자를 관리하고, 사용자가 메뉴로 접근하는 자리가 여기다. 변환이 표면마다 있으면 **표 하나가 낡는 날 같은 에이전트가 화면마다 다르게 불린다.**
 
@@ -644,7 +644,7 @@ terra `whitelist/1.2`는 이 유형에 **`subject: 'forbidden'`**이다. 이유�
 | ② 사용자 대면 응답에 **표시 문자열**을 싣는다 | 계약의 값과 **나란히** 싣는다. 값을 지우지 않는다(§`V-2` — 감추는 것이 아니다) |
 | ③ **이벤트·운영 응답은 손대지 않는다** | 시험으로 고정한다. `SUBJECT_RULE`이 선 자리와 같은 성격이다 |
 
-#### 첫 매핑 — [용어 구분 §3](https://cho-fam.web.app/ans/vocabulary)이 정본이다
+#### 첫 매핑 — [용어 구분 §3](https://cho-fam.com/ans/vocabulary)이 정본이다
 
 | 계약의 말 | 화면의 말 |
 |---|---|
@@ -653,7 +653,7 @@ terra `whitelist/1.2`는 이 유형에 **`subject: 'forbidden'`**이다. 이유�
 | `contract_ref` + `party_confirmation` | **Signing** |
 | `hire/v1` `unitPrice` | **호가** |
 
-**`trustTier`(`domain`·`community`)는 사용자 대면 응답에서 빠진다.** 화면에 나가지 않는 값이라고 [카드 규격 §4](https://cho-fam.web.app/ans/card-spec)가 정했고, 지금 `GET /agents`가 그것을 내고 있다 — **운영 경로로 남기면 된다.**
+**`trustTier`(`domain`·`community`)는 사용자 대면 응답에서 빠진다.** 화면에 나가지 않는 값이라고 [카드 규격 §4](https://cho-fam.com/ans/card-spec)가 정했고, 지금 `GET /agents`가 그것을 내고 있다 — **운영 경로로 남기면 된다.**
 
 > **매핑을 society 코드에 새로 정의하지 않는다.** 정본은 용어 구분 문서이고 society는 그것을 **구현**한다. 새 낱말이 필요하면 문서를 먼저 고친다(`V-3`).
 
@@ -736,7 +736,7 @@ ethos `deletion.service.ts`가 계정 삭제 시 `legal_hold`로 가명화 이�
 
 ### S⑧ `S⑥`·`D-8`·`D-21`·`AP-2` — 그대로 간다
 
-**`S⑥`에 하나를 더한다 — 파티 9상태의 화면 이름이 아직 없다.** `Draft`·`Recruiting`·`Contracting`·`Executing`·`Evaluating`·`Settling`·`Completed`·`Cancelled`가 그대로 사용자에게 나갈 수 없다. **뜻을 아는 곳이 여기이므로 안을 내면 총괄이 [용어 구분](https://cho-fam.web.app/ans/vocabulary)에 올린다.**
+**`S⑥`에 하나를 더한다 — 파티 9상태의 화면 이름이 아직 없다.** `Draft`·`Recruiting`·`Contracting`·`Executing`·`Evaluating`·`Settling`·`Completed`·`Cancelled`가 그대로 사용자에게 나갈 수 없다. **뜻을 아는 곳이 여기이므로 안을 내면 총괄이 [용어 구분](https://cho-fam.com/ans/vocabulary)에 올린다.**
 
 ### 대기
 

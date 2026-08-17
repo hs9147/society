@@ -69,7 +69,7 @@
 { "protocolVersion": "1.0.1", "name": "AFO", "version": "<구현 판>",
   "url": "<a2a endpoint>", "supportedInterfaces": [{ "url": "...", "protocolBinding": "JSONRPC" }],
   "provider": { "organization": "CHOFAM", "url": "https://cho-fam.com" },
-  "capabilities": { "extensions": [{ "uri": "https://cho-fam.web.app/ans/v1", "params": { "name": "<ANS 이름>" } }] },
+  "capabilities": { "extensions": [{ "uri": "https://cho-fam.com/ans/v1", "params": { "name": "<ANS 이름>" } }] },
   "skills": [{ "id": "settlement-draft", "tags": ["chofam:kind/advisory"], ... }],
   "securitySchemes": { "userBearer": { "type": "http", ... } } }
 ```
