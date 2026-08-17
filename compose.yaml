@@ -21,6 +21,19 @@ services:
       DATABASE_URL: postgres://society:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD가 필요하다}@db:5432/society
       HOST: 0.0.0.0
       PORT: '3000'
+      # config.ts의 required()가 요구하는 값들 — 없으면 첫 요청에서 죽는다(부팅 자체는 통과).
+      # .env.example과 같은 이름으로 맞춘다.
+      PEPPER: ${PEPPER:?PEPPER가 필요하다}
+      OIDC_ISSUER: ${OIDC_ISSUER:?OIDC_ISSUER가 필요하다}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-society}
+      # 아래는 선택값 — 없으면 해당 경로만 닫힌다(config.ts 주석대로)
+      TERRA_ENDPOINT: ${TERRA_ENDPOINT:-}
+      TERRA_INGEST_TOKEN: ${TERRA_INGEST_TOKEN:-}
+      AGENT_ENDPOINTS: ${AGENT_ENDPOINTS:-{}}
+      AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:-}
+      LEDGER_INGEST_TOKEN: ${LEDGER_INGEST_TOKEN:-}
+      OPERATOR_SUBJECTS: ${OPERATOR_SUBJECTS:-}
+      JOB_POLL_INTERVAL_MS: ${JOB_POLL_INTERVAL_MS:-1000}
     depends_on:
       db:
         condition: service_healthy
