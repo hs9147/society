@@ -711,12 +711,28 @@ ethos `deletion.service.ts`가 계정 삭제 시 `legal_hold`로 가명화 이�
 
 #### 완료 기준
 
-| # | |
+| # | | society |
+|---|---|---|
+| 1 | ethos가 `mode`만 보내고 **금액을 모른 채** 차감이 일어난다 | ✅ `POST /ledger/consume` |
+| 2 | 같은 멱등 키 재전송이 **두 번 차감하지 않는다** | ✅ |
+| 3 | `refund(sessionId)`가 **원래 lot으로** 되돌리고 만료분을 `unusable`로 답한다 | ✅ |
+| 4 | ethos에 잔고 테이블이 남아 있지 않다 | **ethos 몫** |
+
+#### society 쪽 — **문이 다 났다**
+
+| 문 | |
 |---|---|
-| 1 | ethos가 `mode`만 보내고 **금액을 모른 채** 차감이 일어난다 |
-| 2 | 같은 멱등 키 재전송이 **두 번 차감하지 않는다** |
-| 3 | `refund(sessionId)`가 **원래 lot으로** 되돌리고 만료분을 `unusable`로 답한다 |
-| 4 | ethos에 잔고 테이블이 남아 있지 않다 |
+| `POST /ledger/consume` | `(issuer, subject, mode, sessionId, idempotencyKey)` |
+| `POST /ledger/refund` | `(sessionId, reason)` — 금액을 받지 않는다 |
+| `POST /ledger/purchase` | 수량만 |
+| `POST /ledger/erasure` | `㉱` 법정 보존 이관 |
+| **`GET /ledger/balance`** | **이번에 났다.** 셋째 항목(잔고 조회)에 서비스 쪽 문이 없었다 |
+
+**②의 확정 — 언제나 솔로 파티다.**
+
+총괄 후보를 그대로 받는다. 근거를 하나 더한다: **사용자가 파티를 고르게 하려면 ethos가 society의 파티 목록을 알아야 하고, 그것이 `①-3`이 없앤 형태다.** 다중 소속의 비용 귀속은 **적립**(`S⑨`)이 답한다 — 파티 비용으로 쓰려면 그 파티에 미리 적립해 두는 것이고, 세션마다 고르는 것이 아니다. 끝난 파티는 **솔로가 종단으로 가지 않으므로**(`Q8-4`) 생기지 않는다.
+
+> **지시 표의 `consume(partyId, …)`는 그대로 쓰지 않았다.** 같은 절 ②가 *"ethos 세션은 채널 밖이라 파티를 모른다"*고 적고 있어 **표와 ②가 서로 어긋난다.** `party_id`를 받으면 파티를 아는 곳이 둘이 된다는 `IR-2` 계약이 더 구체적이므로 **`(issuer, subject)`를 유지**했다 — 잔고 조회도 같은 키로 뒀다.
 
 ### S⑧ `S⑥`·`D-8`·`D-21`·`AP-2` — 그대로 간다
 
@@ -785,6 +801,12 @@ kind text not null check (kind in ('consume', 'refund'))   -- 둘뿐이다
 #### `D-21`이 이 연산 위에 선다
 
 `D-21` ①(적립 비율)·②(적립분 소비가 공통 비용인가 적립자의 직접 비용인가)는 **적립이 실제로 일어나는 자리가 있어야 뜻이 생긴다.** 9차 답변이 ②를 **공통 비용**으로 답했고, **그래도 `accrued_by`는 남긴다** — afo 입력 계약이 요구하고 파티가 내부 기준을 합의할 때 근거가 된다.
+
+#### 구현 — **완료** ([구현 §5.10](implementation-order.md))
+
+`018` — `credit_entry.kind`에 `accrue` 추가 · `credit_lot.origin_lot_id` · `POST /parties/:id/accruals`. **완료 기준 다섯 전부 검증**(합 보존 · 만료일 유지 · 403 · 409 · 적립분에서 차감). 전 스위트 116/116.
+
+**`P-2` 정정을 `party.ts` 주석에도 반영했다** — *"파티가 유일한 잔고 소유자"*로 적혀 있던 자리다.
 
 #### `X-4`와의 순서
 

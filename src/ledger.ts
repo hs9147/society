@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { transaction } from './db.js'
 import { DomainError } from './errors.js'
-import { SOLO_ROLE_KEY } from './party.js'
+import { SOLO_ROLE_KEY, assertSpendable } from './party.js'
 import { pid } from './pseudonym.js'
 
 /**
@@ -63,7 +63,15 @@ const bearingPartyOf = async (
   return { participantId: row.participant_id, partyId: row.party_id }
 }
 
-type LotBalance = { id: string; remaining: number }
+type LotBalance = { id: string; remaining: number; expiresAt: Date }
+
+/**
+ * lot에서 빠져나간 몫. **`refund`만 되돌아오고 나머지는 나간다.**
+ *
+ * `accrue`(다른 파티로 옮김)를 `consume`으로 적지 않는 이유는 소비 지표가
+ * 이동을 소비로 세게 되기 때문이다 — 방향이 셋이면 `kind`도 셋이다.
+ */
+const OUTFLOW = "case when e.kind = 'refund' then -e.amount else e.amount end"
 
 /**
  * 살아 있는 lot을 **만료가 이른 순으로** 준다.
@@ -72,22 +80,21 @@ type LotBalance = { id: string; remaining: number }
  * 잃는다. 잔량은 저장하지 않고 원장에서 계산한다(추가 전용).
  */
 const liveLots = async (client: PoolClient, partyId: string): Promise<LotBalance[]> => {
-  const { rows } = await client.query<{ id: string; remaining: string }>(
-    `select l.id,
-            l.amount - coalesce(
-              sum(case when e.kind = 'consume' then e.amount else -e.amount end), 0
-            ) as remaining
+  const { rows } = await client.query<{ id: string; remaining: string; expires_at: Date }>(
+    `select l.id, l.expires_at, l.amount - coalesce(sum(${OUTFLOW}), 0) as remaining
        from credit_lot l
        left join credit_entry e on e.lot_id = l.id
       where l.party_id = $1 and l.expires_at > now()
       group by l.id, l.amount, l.expires_at
-     having l.amount - coalesce(
-              sum(case when e.kind = 'consume' then e.amount else -e.amount end), 0
-            ) > 0
+     having l.amount - coalesce(sum(${OUTFLOW}), 0) > 0
       order by l.expires_at, l.id`,
     [partyId],
   )
-  return rows.map((row) => ({ id: row.id, remaining: Number(row.remaining) }))
+  return rows.map((row) => ({
+    id: row.id,
+    remaining: Number(row.remaining),
+    expiresAt: row.expires_at,
+  }))
 }
 
 export const balanceOf = async (partyId: string): Promise<number> =>
@@ -105,6 +112,21 @@ export type LotView = {
   accruedBy: string | null
 }
 export type CreditView = { partyId: string; balance: number; expired: number; lots: LotView[] }
+
+/**
+ * `(issuer, subject)`로 잔고를 본다 — **부르는 쪽이 파티를 모른다.**
+ *
+ * `X-4`의 크레딧 API 셋째 항목이다. 차감·환원과 같은 접합 키를 쓴다 —
+ * 조회만 `party_id`를 받게 하면 **파티를 아는 곳이 둘이 되어** `①-3`이
+ * 없애려던 것이 축에서 다시 생긴다.
+ */
+export const creditsFor = async (issuer: string, subject: string): Promise<CreditView> => {
+  const partyId = await transaction(async (client) => {
+    const resolved = await bearingPartyOf(client, issuer, subject)
+    return resolved.partyId
+  })
+  return creditsOf(partyId)
+}
 
 /**
  * 잔고와 **만료된 몫**을 함께 준다 — *"언제 얼마가 만료됐는가"*에 답하는 자리다.
@@ -127,9 +149,7 @@ export const creditsOf = async (partyId: string): Promise<CreditView> =>
       accrued_by: string | null
     }>(
       `select l.id, l.expires_at, l.accrued_by, l.expires_at <= now() as expired,
-              l.amount - coalesce(
-                sum(case when e.kind = 'consume' then e.amount else -e.amount end), 0
-              ) as remaining
+              l.amount - coalesce(sum(${OUTFLOW}), 0) as remaining
          from credit_lot l
          left join credit_entry e on e.lot_id = l.id
         where l.party_id = $1
@@ -244,6 +264,103 @@ export const consume = async (input: ConsumeInput): Promise<ConsumeResult> => {
       idempotencyKey: input.idempotencyKey,
     })
     return { partyId, ...spent }
+  })
+}
+
+export type AccrueResult = {
+  fromPartyId: string
+  toPartyId: string
+  moved: number
+  /** 옮긴 몫이 나뉜 lot들. 만료일이 원래 것을 그대로 따라간다 */
+  lots: { originLotId: string; lotId: string; amount: number; expiresAt: Date }[]
+}
+
+/**
+ * `S⑨` 적립 — **개인 잔고에서 파티 잔고로 옮긴다.**
+ *
+ * ```
+ * 구입 ──▶ [개인 잔고] ──적립──▶ [파티 잔고] ──지급──▶ 에이전트
+ *           발행 통지 S-4         여기          spend / hire
+ * ```
+ *
+ * **개인 잔고는 솔로 파티 잔고다.** `P-1`(개인 = 솔로 파티)이 확정이고 발행
+ * 통지가 이미 솔로 파티에 lot을 단다 — 개인 잔고를 별도 축으로 만들면
+ * **`X-4`에서 없애려는 것을 society 안에 다시 만든다.**
+ *
+ * **원래 lot을 나눠 옮긴다.** 원장은 추가 전용이라 `party_id`를 고쳐 옮길 수
+ * 없고, 고칠 수 있어도 lot 전체가 통째로 움직인다. 그래서 옮긴 몫만큼 자lot을
+ * 세우고 `origin_lot_id`로 원래 것을 가리킨다.
+ *
+ * **만료일은 원래 lot을 따라간다.** 옮겼다고 유효기간이 늘면 **적립이 만료를
+ * 우회하는 통로**가 된다 — 만료가 임박한 몫을 파티에 넣었다 되받는 것으로
+ * 수명을 늘릴 수 있게 된다.
+ *
+ * **회수는 만들지 않는다**(요구 ⑥). `D-21` ②가 *"적립분 소비"*를 정하기 전에
+ * 되돌리는 길을 내면 코드가 그 답을 먼저 주장한다.
+ */
+export const accrue = async (
+  toPartyId: string,
+  amount: number,
+  actorRef: string,
+): Promise<AccrueResult> => {
+  if (!Number.isInteger(amount) || amount <= 0) {
+    throw new DomainError('적립 수량은 양의 정수다', 400)
+  }
+
+  return transaction(async (client) => {
+    const { rows: solo } = await client.query<{ party_id: string }>(
+      'select party_id from party_role where filled_by = $1 and role_key = $2',
+      [actorRef, SOLO_ROLE_KEY],
+    )
+    const fromPartyId = solo[0]?.party_id
+    if (!fromPartyId) throw new DomainError('적립할 개인 잔고가 없다', 409)
+    if (fromPartyId === toPartyId) throw new DomainError('자기 잔고로는 적립하지 않는다', 400)
+
+    // 남의 파티에 넣을 수 없다 (요구 ④)
+    const { rowCount } = await client.query(
+      'select 1 from party_role where party_id = $1 and filled_by = $2',
+      [toPartyId, actorRef],
+    )
+    if (rowCount === 0) throw new DomainError('그 파티의 역할 보유자가 아니다', 403)
+
+    // 끝난 파티에는 넣지 않는다 (요구 ⑤ — 새 비용을 붙이지 않는 것과 같은 자리)
+    await assertSpendable(client, toPartyId)
+
+    // 양쪽을 줄 세운다. 잠금 순서를 id로 고정해 서로 마주 보는 적립이 엉키지 않게 한다
+    for (const id of [fromPartyId, toPartyId].sort()) {
+      await client.query('select 1 from party where id = $1 for update', [id])
+    }
+
+    const lots = await liveLots(client, fromPartyId)
+    const available = lots.reduce((sum, lot) => sum + lot.remaining, 0)
+    if (available < amount) throw new DomainError('적립할 크레딧이 부족하다', 402)
+
+    const moved: AccrueResult['lots'] = []
+    let left = amount
+    for (const lot of lots) {
+      if (left === 0) break
+      const take = Math.min(left, lot.remaining)
+
+      // 원래 lot에서 나간다
+      await client.query(
+        `insert into credit_entry (id, party_id, lot_id, kind, amount, reason)
+         values ($1, $2, $3, 'accrue', $4, $5)`,
+        [randomUUID(), fromPartyId, lot.id, take, `accrue:${toPartyId}`],
+      )
+
+      // 받는 파티에 자lot이 선다. **만료일과 출처를 함께 물려받는다**
+      const lotId = randomUUID()
+      await client.query(
+        `insert into credit_lot (id, party_id, amount, expires_at, accrued_by, origin_lot_id)
+         values ($1, $2, $3, $4, $5, $6)`,
+        [lotId, toPartyId, take, lot.expiresAt, actorRef, lot.id],
+      )
+
+      moved.push({ originLotId: lot.id, lotId, amount: take, expiresAt: lot.expiresAt })
+      left -= take
+    }
+
+    return { fromPartyId, toPartyId, moved: amount, lots: moved }
   })
 }
 
