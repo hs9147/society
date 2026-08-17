@@ -158,7 +158,7 @@ test('terra의 거부는 재시도하지 않고 영구 실패 큐로 간다', as
   await drainOutbox(endpoint)
 
   const id = await transaction((client) =>
-    enqueue(client, 'society.party.transition', 'PID', { partyPid: 'PID', from: 'A', to: 'B' }),
+    enqueue(client, 'society.party.transition', 'PID', { partyPid: 'PID', from: 'Draft', to: 'Recruiting' }),
   )
 
   rejectNext = true
@@ -178,7 +178,7 @@ test('terra의 거부는 재시도하지 않고 영구 실패 큐로 간다', as
 
 test('거부된 행은 같은 id로 재생된다 — 새 id를 쓰지 않는다', async () => {
   const id = await transaction((client) =>
-    enqueue(client, 'society.party.transition', 'PID', { partyPid: 'PID', from: 'A', to: 'B' }),
+    enqueue(client, 'society.party.transition', 'PID', { partyPid: 'PID', from: 'Draft', to: 'Recruiting' }),
   )
 
   rejectNext = true

@@ -26,6 +26,7 @@ import {
   listTransitions,
   transition,
 } from './party.js'
+import { routeKey } from './audience.js'
 import { accrue, consume, creditsFor, creditsOf, erase, grant, refund } from './ledger.js'
 import { listDecisions } from './policy-gate.js'
 import { hire, listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
@@ -82,8 +83,22 @@ const serviceOf = (request: { headers: Record<string, unknown> }): void => {
   if (tokenOf(request) !== expected) throw new DomainError('원장 수신 자격이 아니다', 403)
 }
 
+/**
+ * 등록된 경로. **`AUDIENCE` 표가 실제 경로를 빠짐없이 덮는지** 시험이 본다 —
+ * 새 경로가 독자 선언 없이 들어오면 거기서 걸린다 (`S⑥` ①)
+ */
+export const registeredRoutes = new Set<string>()
+
 export const buildServer = (): FastifyInstance => {
   const app = Fastify()
+
+  app.addHook('onRoute', (route) => {
+    const methods = Array.isArray(route.method) ? route.method : [route.method]
+    for (const method of methods) {
+      if (method === 'HEAD' || method === 'OPTIONS') continue
+      registeredRoutes.add(routeKey(method, route.url))
+    }
+  })
 
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof DomainError) {
