@@ -14,7 +14,7 @@
 
 ### 그러나 새로 정할 것은 없다 — 이미 확정된 자리가 있다
 
-**`idempotency-key`는 헤더가 아니다.** [chofam Agent Card 규격 v1.3 §2.1 E4](https://cho-fam.web.app/ans/card-spec)가 정본이다:
+**`idempotency-key`는 헤더가 아니다.** [chofam Agent Card 규격 v1.3 §2.1 E4](https://cho-fam.com/ans/card-spec)가 정본이다:
 
 > **E4** 호출자가 만든 멱등 키를 받고, 같은 키의 재전송이 이중 실행을 만들지 않는다. **A2A에서 그 자리는 `message.messageId`다** — 서버가 발급하는 Task ID를 쓰지 않는다.
 
