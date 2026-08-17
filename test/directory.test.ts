@@ -177,13 +177,23 @@ test('G-7 — 사람을 등록하면 솔로 파티가 함께 선다', async () =
   assert.equal(events[0]?.data['from'], 'Draft')
   assert.equal(events[0]?.data['to'], 'Recruiting')
 
-  // membership은 아직 못 낸다 — reason 열거에 등록에 해당하는 값이 없다.
-  // 지어내 보내면 FIELD_NOT_ALLOWED로 전부 거부되고 실패 큐만 쌓인다
-  const { rowCount: membership } = await pool.query(
-    "select 1 from outbox where type = 'society.party.membership' and subject = $1",
+  // **membership도 낸다** — whitelist/1.3이 reason에 enrolled를 들였다 (S⑩).
+  // 종전에는 열거에 등록에 해당하는 값이 없어 내지 못했고, 그 0건 단언이
+  // 결함을 지키고 있었다 — X-1 때와 같은 형태다
+  const { rows: membership } = await pool.query<{ data: Record<string, unknown> }>(
+    "select data from outbox where type = 'society.party.membership' and subject = $1",
     [partyPid],
   )
-  assert.equal(membership, 0)
+  assert.equal(membership.length, 1, '등록이 관측되지 않는다')
+
+  const data = membership[0]?.data as Record<string, unknown>
+  assert.equal(data['action'], 'joined')
+  // 뽑힌 것이 아니라 등록으로 선 자리다. terra는 이 값을 참여로 세지 않는다 —
+  // 파티는 늘고 참여자는 안 느는 구간이 의도된 것이다
+  assert.equal(data['reason'], 'enrolled')
+  assert.equal(data['roleKey'], 'solo')
+  assert.equal(data['participantPid'], pid('participant', created.id))
+  assert.ok(!JSON.stringify(data).includes(created.id), '원본 참여자 id가 실렸다')
 })
 
 test('Q8-4 — 개인 파티는 종단 상태로 가지 않는다', async () => {

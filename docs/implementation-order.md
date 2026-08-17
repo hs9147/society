@@ -159,7 +159,13 @@ select idempotency_key, max(created_at) - min(created_at) as span
 
 **계약을 하나도 안 바꾸고 닫힌다**([8차 답변 Q8-3](work-order-answer-8.md)): `Draft`로 만들고 역할·채널을 세운 뒤 `Draft → Recruiting`을 태운다. 게이트가 보는 사실(역할 수·채널)이 바로 앞에서 만들어지므로 **같은 트랜잭션에서 판정한다** — 전이 밖에서 돌리는 이유(판정 기록이 롤백에 함께 사라지는 것)가 여기서는 걸리지 않는다. 거부되면 파티 자체가 안 생기므로 남길 판정 대상이 없다.
 
-**`membership`은 여전히 못 낸다.** `reason` 열거가 셋뿐이라 등록에 해당하는 값이 없고, 그것은 terra 계약 항목이다 — `whitelist/1.3`의 `registered`를 청했다. **그때까지 `participant.inflow`가 빈다** — 그 지표는 `joined`를 먹는데 사람의 첫 합류가 통째로 빠지므로, 지금은 *"다인 파티에 처음 뽑힌 사람 수"*를 재고 있다.
+**`membership`도 낸다 — `S⑩`으로 열렸다.** `whitelist/1.3`이 `reason`에 **`enrolled`**를 들였다. society가 청한 낱말은 `registered`였으나 그것이 ANS `tier`의 값이기도 해서 terra가 뜻은 두고 낱말만 비켰다.
+
+**그리고 terra는 `enrolled`를 참여로 세지 않기로 했다** — `action='joined'`로 세는 세 지표가 등록을 신규 참여자로 잡지 않고, 그 판정이 `definitionHash`에 묶여 과거 실행은 옛 버전 그대로 남는다. society가 *"그 지표는 지금 **다인 파티에 처음 뽑힌 사람 수**를 재고 있다"*고 적은 것을 terra가 보고 **그것이 맞다**로 정한 셈이다.
+
+→ **파티는 늘고 참여자는 안 느는 구간이 의도된 것이다.** society가 할 일은 발신뿐이었다.
+
+**0건 단언이 결함을 지키고 있었다** — `directory.test.ts`가 *"membership은 아직 못 낸다"*를 기대값으로 못박고 있어서, 열린 뒤에도 그 시험은 초록이었을 것이다. **`X-1`·평가 이벤트에 이어 세 번째 자리다.**
 
 #### 가정 하나 — 표시해 둔다(`IR-R1`)
 

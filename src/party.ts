@@ -80,9 +80,13 @@ export const SOLO_ROLE_KEY = 'solo'
  * 본 적 없는 `partyPid`로 도착한다. 전이를 태우면 **계약을 하나도 안 바꾸고**
  * 파티의 존재가 관측된다.
  *
- * **`membership`은 여전히 못 낸다** — `reason` 열거가 `selected`·`withdrew`·
- * `expired` 셋뿐이라 등록에 해당하는 값이 없다. `whitelist/1.3`의 `registered`가
- * 오면 그때 낸다. 그때까지 `participant.inflow`는 빈다.
+ * **`membership`도 낸다** — `whitelist/1.3`이 `reason`에 **`enrolled`**를 들였다
+ * (`S⑩`). society가 청한 낱말은 `registered`였으나 그것이 ANS `tier`의 값이기도
+ * 해서 terra가 뜻은 두고 낱말만 비켰다.
+ *
+ * **terra는 `enrolled`를 참여로 세지 않는다** — `action='joined'`로 세는 지표들이
+ * 등록을 신규 참여자로 잡지 않고, 그 판정이 `definitionHash`에 묶였다. 즉
+ * **파티는 늘고 참여자는 안 느는 구간이 의도된 것이다.**
  */
 export const createSoloParty = async (
   client: PoolClient,
@@ -103,6 +107,16 @@ export const createSoloParty = async (
   const decision = await evaluateTransition(client, partyId, 'Draft', 'Recruiting')
   if (!decision.allowed) throw new DomainError('솔로 파티가 게이트를 통과하지 못했다', 500)
   await applyTransition(client, partyId, 'Recruiting', participantRef)
+
+  // 역할을 위에서 직접 채웠으므로 fillRole을 지나지 않는다 — 발신은 여기서 한다.
+  // `selected`가 아니라 `enrolled`다: 뽑힌 것이 아니라 등록으로 선 자리다
+  await enqueue(client, 'society.party.membership', pid('party', partyId), {
+    partyPid: pid('party', partyId),
+    participantPid: pid('participant', participantRef),
+    roleKey: SOLO_ROLE_KEY,
+    action: 'joined',
+    reason: 'enrolled',
+  })
 
   return partyId
 }
