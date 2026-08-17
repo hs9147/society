@@ -391,6 +391,36 @@ test('만료된 몫이 얼마인지 답할 수 있다 — 쓸어 담는 배치 �
   assert.equal(view.lots.find((lot) => lot.lotId === dead)?.expired, true)
 })
 
+test('잔고 조회도 (issuer, subject)로 통한다 — 부르는 쪽이 파티를 모른다 (X-4)', async () => {
+  const actor = await makeActor(app, 'ledger-liam')
+  const subject = await subjectOf(actor.participantId)
+  const partyId = await soloPartyOf(actor.participantId)
+  await post('/ledger/purchase', { issuer: issuerUrl, subject, credits: 8 })
+
+  const view = (
+    await app.inject({
+      method: 'GET',
+      url: `/ledger/balance?issuer=${encodeURIComponent(issuerUrl)}&subject=${subject}`,
+      headers: service,
+    })
+  ).json() as { partyId: string; balance: number }
+
+  // 조회만 party_id를 받게 하면 파티를 아는 곳이 둘이 된다 — ①-3이 없앤 형태다
+  assert.equal(view.partyId, partyId)
+  assert.equal(view.balance, 8)
+
+  // 서비스 자격이 없으면 열리지 않는다
+  assert.equal(
+    (
+      await app.inject({
+        method: 'GET',
+        url: `/ledger/balance?issuer=${encodeURIComponent(issuerUrl)}&subject=${subject}`,
+      })
+    ).statusCode,
+    401,
+  )
+})
+
 test('원장은 추가 전용이다 — 잔고를 고쳐 쓰는 경로가 없다', async () => {
   for (const table of ['credit_lot', 'credit_entry', 'credit_legal_hold']) {
     await assert.rejects(

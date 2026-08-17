@@ -114,6 +114,21 @@ export type LotView = {
 export type CreditView = { partyId: string; balance: number; expired: number; lots: LotView[] }
 
 /**
+ * `(issuer, subject)`로 잔고를 본다 — **부르는 쪽이 파티를 모른다.**
+ *
+ * `X-4`의 크레딧 API 셋째 항목이다. 차감·환원과 같은 접합 키를 쓴다 —
+ * 조회만 `party_id`를 받게 하면 **파티를 아는 곳이 둘이 되어** `①-3`이
+ * 없애려던 것이 축에서 다시 생긴다.
+ */
+export const creditsFor = async (issuer: string, subject: string): Promise<CreditView> => {
+  const partyId = await transaction(async (client) => {
+    const resolved = await bearingPartyOf(client, issuer, subject)
+    return resolved.partyId
+  })
+  return creditsOf(partyId)
+}
+
+/**
  * 잔고와 **만료된 몫**을 함께 준다 — *"언제 얼마가 만료됐는가"*에 답하는 자리다.
  *
  * **만료를 쓸어 담는 배치를 두지 않는다.** 만료된 lot에서는 차감이 일어날 수

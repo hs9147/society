@@ -26,7 +26,7 @@ import {
   listTransitions,
   transition,
 } from './party.js'
-import { accrue, consume, creditsOf, erase, grant, refund } from './ledger.js'
+import { accrue, consume, creditsFor, creditsOf, erase, grant, refund } from './ledger.js'
 import { listDecisions } from './policy-gate.js'
 import { hire, listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
 import { buildTransitionIntents } from './ui-intent.js'
@@ -410,6 +410,16 @@ export const buildServer = (): FastifyInstance => {
     if (typeof body['amount'] !== 'number') throw new DomainError('amount가 없다', 400)
 
     return reply.code(201).send(await accrue(partyId, body['amount'], await actorOf(request)))
+  })
+
+  // 잔고 조회 — **파티 단위이되 부르는 쪽은 파티를 모른다.** 차감·환원과 같은
+  // 접합 키를 쓴다. 조회만 party_id를 받게 하면 파티를 아는 곳이 둘이 된다
+  app.get('/ledger/balance', async (request, reply) => {
+    serviceOf(request)
+    const query = request.query as Record<string, unknown>
+    if (!isNonEmptyString(query['issuer'])) throw new DomainError('issuer가 없다', 400)
+    if (!isNonEmptyString(query['subject'])) throw new DomainError('subject가 없다', 400)
+    return reply.send(await creditsFor(query['issuer'], query['subject']))
   })
 
   app.get('/parties/:partyId/balance', async (request, reply) => {
