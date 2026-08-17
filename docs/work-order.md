@@ -726,7 +726,7 @@ ethos `deletion.service.ts`가 계정 삭제 시 `legal_hold`로 가명화 이�
 
 | 항목 | 누가 |
 |---|---|
-| 솔로 파티 `membership` 발신 | **terra `whitelist/1.3`** — `reason`에 등록 값 |
+| ~~솔로 파티 `membership` 발신~~ | **열렸다 (`S⑩`)** — `whitelist/1.3`의 `enrolled` |
 | `INFRA-7` society 기동 | **`IB-2`** 배포 위치 |
 
 **`INFRA-7`의 검증 기준을 [배포 가이드](https://github.com/hs9147/chofam/blob/main/docs/deployment-guide.md)에 적어 뒀다** — 마이그레이션 `001`~`017` 적용 · `/health` 200 · **참여자 1명 등록 시 솔로 파티가 함께 서는지.** `PEPPER` 복구 검증이 평문 확인으로 잡히지 않는다는 것도 `INFRA-3`에 적었다.
@@ -789,3 +789,38 @@ kind text not null check (kind in ('consume', 'refund'))   -- 둘뿐이다
 #### `X-4`와의 순서
 
 **`accrue`가 먼저다.** ethos가 원격으로 바뀌면 **결정 세션 비용이 파티에서 나가는데**, 그 파티에 크레딧이 들어갈 길이 없으면 다인 파티는 세션을 시작하지 못한다. 솔로 파티는 발행 통지로 채워지므로 돌지만 **다인 파티가 막힌다.**
+
+### S⑩ `membership` 발신이 열렸다 — **한 낱말이다** (2026-08-12)
+
+**terra `whitelist/1.3`이 섰다.** `X-3`이 닫혔고 **society가 보류해 온 솔로 파티 `membership`을 이제 낼 수 있다.**
+
+```
+reason: enum ['selected', 'enrolled', 'withdrew', 'expired']
+                           ↑ 새로 들어왔다
+```
+
+#### `registered`가 아니라 `enrolled`다
+
+society가 요청한 낱말은 `registered`였다. **terra가 뜻은 그대로 두고 낱말만 비켰다** — 총괄이 *"`registered`는 ANS `tier`의 값이기도 하다"*고 짚은 것을 받은 것이고, **`enrolled`가 terra 저장소 어디에도 쓰이지 않은 낱말임을 확인하고 골랐다.**
+
+**society가 고칠 것은 `src/party.ts:82-83`의 주석과 발신 한 줄이다.**
+
+#### terra의 판정 — 함께 알아야 한다
+
+> **`reason = 'enrolled'`는 참여로 세지 않는다. 세 지표 전부 같은 규칙이다.**
+
+`action='joined'`로 세는 지표들이 **등록을 신규 참여자로 잡지 않는다.** 그리고 그 판정이 지표 정의문과 주의점에 실려 **`definitionHash`가 한 칸 올랐다** — **등록을 세는지 아닌지가 지표 버전에 묶였고 과거 실행은 옛 버전 그대로 남는다.**
+
+**society가 할 일은 없다.** 다만 *"파티는 늘고 참여자는 안 느는 구간"*이 **의도된 것**임을 알고 있어야 한다.
+
+#### 할 것
+
+| # | | 완료 기준 |
+|---|---|---|
+| ① | `createSoloParty`가 **`society.party.membership`을 낸다** — `action: 'joined'` · `reason: 'enrolled'` | 참여자 1명 등록 시 `outbox`에 transition 1건 **+ membership 1건** |
+| ② | `directory.test.ts`의 **`membership` 0건 고정을 뒤집는다** | 그 시험이 지금 결함을 지키고 있다 — `X-1` 때와 같은 형태다 |
+| ③ | `src/party.ts:82` 주석 갱신 | *"못 낸다"*가 더 이상 참이 아니다 |
+
+**`SUBJECT_RULE`은 그대로다** — `membership`은 `'party'`이고 이미 맞다.
+
+> **가장 싼 작업이고 지표의 빈 구간을 하나 메운다.** `accrue`·`X-4`보다 먼저 처리해도 좋다.
