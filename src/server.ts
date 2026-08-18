@@ -399,7 +399,7 @@ export const buildServer = (): FastifyInstance => {
     if (!isNonEmptyString(body['subject'])) throw new DomainError('subject가 없다', 400)
     // 수량만 받는다. 금액(원화)은 chofam의 일이고 원장은 크레딧을 센다
     if (typeof body['credits'] !== 'number') throw new DomainError('credits가 없다', 400)
-    // 멱등 키는 선택이다(`S⑪`) — 보내는 쪽만 재전송에서 보호받는다
+    // 멱등 키는 선택이다(`S⑫`) — 보내는 쪽만 재전송에서 보호받는다
     const idempotencyKey = isNonEmptyString(body['idempotencyKey'])
       ? (body['idempotencyKey'] as string)
       : undefined
