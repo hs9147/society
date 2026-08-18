@@ -6,7 +6,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD가 필요하다}
       POSTGRES_DB: society
     volumes:
-      - society-db:/var/lib/postgresql/data
+      # pg18+ 이미지는 이 마운트를 /var/lib/postgresql/data가 아니라 상위 디렉터리에
+      # 걸도록 요구한다(pg_ctlcluster 스타일 버전별 서브디렉터리) — 안 맞추면 부팅을
+      # 거부한다. https://github.com/docker-library/postgres/pull/1259
+      - society-db:/var/lib/postgresql
     # shared_buffers는 기본값(128MB)에서 시작한다 — 호스트에 PG가 5개다 (업무지시서 S-1)
     mem_limit: 768m
     healthcheck:
