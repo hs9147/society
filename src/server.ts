@@ -19,6 +19,7 @@ import {
 import {
   type Evidence,
   type PartyState,
+  assertRoleKey,
   confirm,
   createParty,
   fillRole,
@@ -156,8 +157,10 @@ export const buildServer = (): FastifyInstance => {
   app.post('/parties', async (request, reply) => {
     const body = (request.body ?? {}) as Record<string, unknown>
     const roles = body['roles']
-    if (!Array.isArray(roles) || !roles.every(isNonEmptyString)) {
-      throw new DomainError('roles는 역할 키 문자열 배열이다', 400)
+    // 형식은 `createParty`가 본다 — 키와 라벨을 함께 받으므로 판정이 그쪽에 있다.
+    // 여기서 또 보면 두 곳이 같은 규칙을 말하게 되고 반드시 어긋난다
+    if (!Array.isArray(roles)) {
+      throw new DomainError("roles는 배열이다 — 항목은 역할 키 또는 { key, label }", 400)
     }
     const created = await createParty(roles)
     return reply.code(201).send({ ...created, state: 'Draft' })
@@ -174,6 +177,10 @@ export const buildServer = (): FastifyInstance => {
     if (!isNonEmptyString(body['filledBy'])) throw new DomainError('filledBy가 없다', 400)
     await actorOf(request)
 
+    // 이 문으로는 역할이 생기지 않는다(`fillRole`은 `update`다) — 형식을 보는 것은
+    // 새 키를 막기 위해서가 아니라 **`404 역할이 없다`가 아니라 형식 오류라고
+    // 말하기 위해서다.** 슬러그가 아닌 키는 애초에 존재할 수 없다
+    assertRoleKey(roleKey)
     await fillRole(partyId, roleKey, body['filledBy'])
     return reply.code(204).send()
   })

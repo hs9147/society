@@ -103,7 +103,7 @@ test('타인 명의로 쓸 수 없다 — 작성자는 토큰에서만 나온다
 
 test('체결 확인의 주체가 검증된 신원으로 남는다 (D-9)', async () => {
   const party = (
-    await app.inject({ method: 'POST', url: '/parties', payload: { roles: ['도안'] } })
+    await app.inject({ method: 'POST', url: '/parties', payload: { roles: [{ key: 'design', label: '도안' }] } })
   ).json() as { partyId: string }
 
   await app.inject({
@@ -114,7 +114,7 @@ test('체결 확인의 주체가 검증된 신원으로 남는다 (D-9)', async 
   })
   await app.inject({
     method: 'PUT',
-    url: `/parties/${party.partyId}/roles/도안`,
+    url: `/parties/${party.partyId}/roles/design`,
     headers: alice.auth,
     payload: { filledBy: alice.participantId },
   })
