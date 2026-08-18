@@ -196,6 +196,9 @@ export const confirm = async (
     if (rowCount === 0) throw new DomainError('역할 보유자가 아니다', 403)
 
     if (contractId) {
+      // 견적서를 여기서 다시 보지 않는다 — *"견적을 보고 계약한다"*(주관자)이므로
+      // **견적서 없는 고용 계약은 애초에 서지 않는다**(`registerContract`).
+      // 확인이 덮는 세트는 계약이 선 순간 이미 정해져 있다
       const { rowCount: found } = await client.query(
         'select 1 from contract_ref where id = $1 and party_id = $2',
         [contractId, partyId],

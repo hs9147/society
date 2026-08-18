@@ -270,8 +270,8 @@ export const buildServer = (): FastifyInstance => {
     const unitPrice = typeof body['unitPrice'] === 'number' ? body['unitPrice'] : undefined
     // 에이전트를 계약이 갖는다 — 없으면 파티 자신의 계약이다
     const agentRef = isNonEmptyString(body['agentRef']) ? body['agentRef'] : undefined
-    // 견적서는 계약서와 **세트**다(주관자 확정). 값의 근거가 여기 있다 —
-    // 여기서도 참조·해시만 받는다(I-2). 없는 계약은 고용을 열지 못한다
+    // **견적을 보고 계약한다**(주관자) — 견적서가 계약보다 먼저 있으므로 여기서
+    // 함께 온다. 고용 계약이면 필수다. 참조·해시만 받는다(I-2)
     const quote = readRefPair(body['quote'], 'quote')
     const id = await registerContract(
       partyId,
@@ -280,6 +280,7 @@ export const buildServer = (): FastifyInstance => {
       unitPrice,
       agentRef,
       quote,
+      await actorOf(request),
     )
     return reply.code(201).send({ id })
   })

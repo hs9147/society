@@ -141,22 +141,21 @@ test('계약 문서에 원본 바이트를 담을 자리가 없다', async () =>
       where table_schema = 'public' and table_name = 'contract_ref'`,
   )
   // 목록을 통째로 못박는다 — 새 칸이 들어오면 여기서 걸려 "이것이 원본을
-  // 담을 자리인가"를 한 번 보게 된다. unit_price는 고용 단가(팸)이고,
-  // quote_ref/quote_hash는 견적서다 — document_ref/hash와 같은 참조·해시 쌍이라
-  // 원본을 담지 않는다(I-2)
+  // 담을 자리인가"를 한 번 보게 된다. unit_price는 고용 단가(팸)다.
+  // 견적서는 여기 없다 — 계약이 먼저 서고 뒤에 묶이므로 contract_quote가 갖는다
   assert.deepEqual(
     rows.map((row) => row.column_name).sort(),
-    [
-      'agent_ref',
-      'created_at',
-      'document_hash',
-      'document_ref',
-      'id',
-      'party_id',
-      'quote_hash',
-      'quote_ref',
-      'unit_price',
-    ],
+    ['agent_ref', 'created_at', 'document_hash', 'document_ref', 'id', 'party_id', 'unit_price'],
+  )
+
+  // 견적서 표도 참조·해시만 갖는다 (I-2)
+  const { rows: quote } = await pool.query<{ column_name: string }>(
+    `select column_name from information_schema.columns
+      where table_schema = 'public' and table_name = 'contract_quote'`,
+  )
+  assert.deepEqual(
+    quote.map((row) => row.column_name).sort(),
+    ['bound_at', 'bound_by', 'contract_id', 'quote_hash', 'quote_ref'],
   )
 })
 
@@ -350,9 +349,20 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
   // 단가 없는 계약으로는 열리지 않는다 — 얼마를 받기로 했는지가 사후에 정해진다
   assert.equal((await hire(await contractWith())).statusCode, 409)
 
-  // 견적서 없는 계약으로도 열리지 않는다 — 근거 없이 값만 있는 계약을 전원이
-  // 확인해도 무엇에 동의한 것인지가 사후에 정해진다
-  assert.equal((await hire(await contractWith(7, false))).statusCode, 409)
+  // 견적서 없는 고용 계약은 **등록 자체가 막힌다** — 견적을 보고 계약하므로
+  // 견적서 없이 선 계약은 아직 보지 않은 값에 대한 계약이다.
+  // (`hire`의 견적서 검사는 020 이전에 선 계약을 위해 남아 있다)
+  const noQuote = await app.inject({
+    method: 'POST',
+    url: `/parties/${partyId}/contracts`,
+    headers: lead().auth,
+    payload: {
+      document: { ref: 'a_guild://contracts/noquote', hash: 'sha256:99' },
+      unitPrice: 7,
+      agentRef: agent.id,
+    },
+  })
+  assert.equal(noQuote.statusCode, 400)
 
   // 잔고가 없으면 시작되지 않는다
   const paid = await contractWith(7)
@@ -397,6 +407,7 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
           document: { ref: 'a_guild://contracts/unconfirmed', hash: 'sha256:77' },
           agentRef: agent.id,
           unitPrice: 1,
+          quote: { ref: 'a_guild://quotes/unconfirmed', hash: 'sha256:qu' },
         },
       })
     ).json() as { id: string }
@@ -416,6 +427,7 @@ test('Q8-4 — 끝난 파티에는 새 비용을 붙이지 않는다', async () 
           document: { ref: 'a_guild://contracts/end', hash: 'sha256:aa' },
           unitPrice: 1,
           agentRef: (members[1] as Actor).participantId,
+          quote: { ref: 'a_guild://quotes/end', hash: 'sha256:qe' },
         },
       })
     ).json() as { id: string }
@@ -509,4 +521,70 @@ test('평가와 계약 참조는 append-only다', async () => {
     pool.query('delete from evaluation where party_id = $1', [partyId]),
     /append-only/,
   )
+})
+
+test('견적을 보고 계약한다 — 고용 계약은 견적서 없이 서지 않는다', async () => {
+  const partyId = await partyWith(2, 'Contracting')
+  const agent = (
+    await app.inject({
+      method: 'POST',
+      url: '/participants',
+      headers: operatorAuth(),
+      payload: {
+        kind: 'agent',
+        displayName: '견적 에이전트',
+        ansName: `quote-${randomUUID()}.chofam.ans`,
+        trustTier: 'domain',
+      },
+    })
+  ).json() as { id: string }
+
+  const register = async (payload: Record<string, unknown>) =>
+    app.inject({
+      method: 'POST',
+      url: `/parties/${partyId}/contracts`,
+      headers: lead().auth,
+      payload: {
+        document: { ref: `a_guild://contracts/${randomUUID()}`, hash: 'sha256:99' },
+        unitPrice: 3,
+        ...payload,
+      },
+    })
+
+  const quote = { ref: 'a_guild://quotes/x', hash: 'sha256:qx' }
+
+  // ① 고용 계약에 견적서가 없으면 서지 않는다
+  assert.equal((await register({ agentRef: agent.id })).statusCode, 400)
+
+  // ② 파티 자신의 계약에는 묶을 자리가 없다 — 견적서는 고용의 값에 대한 근거다
+  assert.equal((await register({ quote })).statusCode, 400)
+
+  // ③ 견적서를 보고 선 계약은 처음부터 세트다
+  const created = await register({ agentRef: agent.id, quote })
+  assert.equal(created.statusCode, 201)
+  const contractId = (created.json() as { id: string }).id
+
+  const listed = (
+    await app.inject({ method: 'GET', url: `/parties/${partyId}/contracts` })
+  ).json() as { id: string; quoteRef: string | null; quoteHash: string | null }[]
+  const row = listed.find((item) => item.id === contractId)
+  assert.equal(row?.quoteRef, quote.ref)
+  assert.equal(row?.quoteHash, quote.hash)
+
+  // ④ 묶은 사람과 시각이 남는다 — 칸으로 뒀을 때는 보이지 않던 것이다
+  const { rows } = await pool.query<{ bound_by: string; bound_at: Date }>(
+    'select bound_by, bound_at from contract_quote where contract_id = $1',
+    [contractId],
+  )
+  assert.equal(rows[0]?.bound_by, lead().participantId)
+  assert.ok(rows[0]?.bound_at instanceof Date)
+
+  // ⑤ 확인은 그대로 열린다 — 세트가 계약이 선 순간 이미 정해졌다
+  const confirmed = await app.inject({
+    method: 'POST',
+    url: `/parties/${partyId}/confirmations`,
+    headers: lead().auth,
+    payload: { contractId },
+  })
+  assert.equal(confirmed.statusCode, 204)
 })
