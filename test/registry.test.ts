@@ -141,10 +141,22 @@ test('계약 문서에 원본 바이트를 담을 자리가 없다', async () =>
       where table_schema = 'public' and table_name = 'contract_ref'`,
   )
   // 목록을 통째로 못박는다 — 새 칸이 들어오면 여기서 걸려 "이것이 원본을
-  // 담을 자리인가"를 한 번 보게 된다. unit_price는 고용 단가(크레딧)다
+  // 담을 자리인가"를 한 번 보게 된다. unit_price는 고용 단가(팸)이고,
+  // quote_ref/quote_hash는 견적서다 — document_ref/hash와 같은 참조·해시 쌍이라
+  // 원본을 담지 않는다(I-2)
   assert.deepEqual(
     rows.map((row) => row.column_name).sort(),
-    ['agent_ref', 'created_at', 'document_hash', 'document_ref', 'id', 'party_id', 'unit_price'],
+    [
+      'agent_ref',
+      'created_at',
+      'document_hash',
+      'document_ref',
+      'id',
+      'party_id',
+      'quote_hash',
+      'quote_ref',
+      'unit_price',
+    ],
   )
 })
 
@@ -298,7 +310,8 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
     })
   ).json() as { id: string }
 
-  const contractWith = async (unitPrice?: number): Promise<string> => {
+  // 계약서와 견적서는 세트다(주관자 확정) — withQuote를 끄면 세트가 깨진 계약이다
+  const contractWith = async (unitPrice?: number, withQuote = true): Promise<string> => {
     const id = (
       (
         await app.inject({
@@ -309,6 +322,7 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
             document: { ref: `a_guild://contracts/${unitPrice ?? 'none'}`, hash: 'sha256:99' },
             agentRef: agent.id,
             ...(unitPrice === undefined ? {} : { unitPrice }),
+            ...(withQuote ? { quote: { ref: 'a_guild://quotes/1', hash: 'sha256:q1' } } : {}),
           },
         })
       ).json() as { id: string }
@@ -335,6 +349,10 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
 
   // 단가 없는 계약으로는 열리지 않는다 — 얼마를 받기로 했는지가 사후에 정해진다
   assert.equal((await hire(await contractWith())).statusCode, 409)
+
+  // 견적서 없는 계약으로도 열리지 않는다 — 근거 없이 값만 있는 계약을 전원이
+  // 확인해도 무엇에 동의한 것인지가 사후에 정해진다
+  assert.equal((await hire(await contractWith(7, false))).statusCode, 409)
 
   // 잔고가 없으면 시작되지 않는다
   const paid = await contractWith(7)
