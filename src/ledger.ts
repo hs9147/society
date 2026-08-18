@@ -438,18 +438,29 @@ export const refund = async (sessionId: string, reason: RefundReason): Promise<R
     return { partyId, restored, unusable, replayed: restored === 0 }
   })
 
-export type GrantResult = { partyId: string; lotId: string; expiresAt: Date }
+export type GrantResult = {
+  partyId: string
+  lotId: string
+  expiresAt: Date
+  /** 같은 `idempotencyKey`로 이미 선 lot을 돌려준 것인가 (`consume`과 대칭) */
+  replayed: boolean
+}
 
 
 /**
  * `S-4` 발행 통지(`E⑥`) — **chofam에서 온다. 참여자와 크레딧 수량뿐이다.**
  *
  * **금액을 보지 않는다.** 결제는 chofam의 일이고 원장은 크레딧을 센다.
+ *
+ * **`idempotencyKey`는 선택이다**(`S⑪`). 보내면 같은 키의 재전송이 이미 선 lot을
+ * 그대로 돌려주고, 보내지 않으면 종전대로 새 lot이 선다 — **필수로 바꾸면 지금
+ * 도는 호출자를 깨뜨린다.** chofam은 이미 `orderId`를 보내고 있다.
  */
 export const grant = async (
   issuer: string,
   subject: string,
   credits: number,
+  idempotencyKey?: string,
 ): Promise<GrantResult> => {
   if (!Number.isInteger(credits) || credits <= 0) {
     throw new DomainError('크레딧 수량은 양의 정수다', 400)
@@ -460,13 +471,34 @@ export const grant = async (
     // ②(공통 비용)와 무관하게 afo 입력 계약이 `participantPid`를 요구한다
     const { partyId, participantId } = await bearingPartyOf(client, issuer, subject)
     const lotId = randomUUID()
+    // 조회 후 삽입이 아니라 삽입 후 충돌이다 — 두 재전송이 동시에 와도
+    // 유니크 인덱스가 하나만 통과시킨다. 파티를 잠글 필요가 없다
     const { rows } = await client.query<{ expires_at: Date }>(
-      `insert into credit_lot (id, party_id, amount, expires_at, accrued_by)
-       values ($1, $2, $3, now() + make_interval(months => $4), $5)
+      `insert into credit_lot (id, party_id, amount, expires_at, accrued_by, idempotency_key)
+       values ($1, $2, $3, now() + make_interval(months => $4), $5, $6)
+       on conflict (idempotency_key) where idempotency_key is not null do nothing
        returning expires_at`,
-      [lotId, partyId, credits, LOT_LIFETIME_MONTHS, participantId],
+      [lotId, partyId, credits, LOT_LIFETIME_MONTHS, participantId, idempotencyKey ?? null],
     )
-    return { partyId, lotId, expiresAt: rows[0]?.expires_at as Date }
+    if (rows.length > 0) {
+      return { partyId, lotId, expiresAt: rows[0]?.expires_at as Date, replayed: false }
+    }
+
+    // 이미 선 lot을 **저장된 값 그대로** 돌려준다. `expires_at`을 다시 계산하면
+    // `now() + interval`이라 값이 갈리고, 행은 하나인데 두 응답이 서로 다른
+    // 만료를 말하게 된다
+    const prior = await client.query<{ id: string; party_id: string; expires_at: Date }>(
+      'select id, party_id, expires_at from credit_lot where idempotency_key = $1',
+      [idempotencyKey],
+    )
+    const row = prior.rows[0]
+    if (!row) throw new DomainError('멱등 키 충돌인데 이전 lot을 찾지 못했다', 500)
+    return {
+      partyId: row.party_id,
+      lotId: row.id,
+      expiresAt: row.expires_at,
+      replayed: true,
+    }
   })
 }
 
