@@ -43,65 +43,42 @@ export const registerContract = async (
   documentHash: string,
   unitPrice?: number,
   agentRef?: string,
-): Promise<string> => {
-  const id = randomUUID()
-  const { rowCount } = await pool.query('select 1 from party where id = $1', [partyId])
-  if (rowCount === 0) throw new DomainError('파티가 없다', 404)
-  if (unitPrice !== undefined && (!Number.isInteger(unitPrice) || unitPrice <= 0)) {
-    throw new DomainError('단가는 양의 정수(팸)다', 400)
-  }
+  quote?: { ref: string; hash: string },
+  actorRef?: string,
+): Promise<string> =>
+  transaction(async (client) => {
+    const id = randomUUID()
+    const { rowCount } = await client.query('select 1 from party where id = $1', [partyId])
+    if (rowCount === 0) throw new DomainError('파티가 없다', 404)
+    if (unitPrice !== undefined && (!Number.isInteger(unitPrice) || unitPrice <= 0)) {
+      throw new DomainError('단가는 양의 정수(팸)다', 400)
+    }
+    // **고용 계약에는 견적서가 있어야 한다** — *"견적을 보고 계약한다"*(주관자).
+    // 견적서 없이 세운 계약은 **아직 보지 않은 값에 대한 계약**이다
+    if (agentRef && !quote) {
+      throw new DomainError('고용 계약에는 견적서가 필요하다 — 견적을 보고 계약한다', 400)
+    }
+    // 파티 자신의 계약에는 묶을 것이 없다. 견적서는 고용의 값에 대한 근거다
+    if (!agentRef && quote) {
+      throw new DomainError('고용 계약이 아니다 — 견적서를 묶을 자리가 없다', 400)
+    }
 
-  await pool.query(
-    `insert into contract_ref (id, party_id, document_ref, document_hash, unit_price, agent_ref)
-     values ($1, $2, $3, $4, $5, $6)`,
-    [id, partyId, documentRef, documentHash, unitPrice ?? null, agentRef ?? null],
-  )
-  return id
-}
-
-/**
- * 견적서를 계약에 **묶는다** — *"고용 계약을 하고 견적서를 묶는다"*(주관자).
- *
- * **참조·해시만 받는다**(`I-2`). 견적 내역을 society가 들이면 원가와 운영비의
- * 정본이 여기 하나 더 생긴다.
- *
- * **한 계약에 하나이고 바꿀 수 없다**(기본 키 + 추가 전용). 바꾸려면 새 계약을
- * 세우고 확인을 다시 받는다 — **묶인 뒤에 갈아끼울 수 있으면 확인이 무엇을
- * 덮었는지가 사후에 정해진다.**
- */
-export const bindQuote = async (
-  partyId: string,
-  contractId: string,
-  quote: { ref: string; hash: string },
-  actorRef: string,
-): Promise<void> => {
-  const { rows } = await pool.query<{ party_id: string; agent_ref: string | null }>(
-    'select party_id, agent_ref from contract_ref where id = $1',
-    [contractId],
-  )
-  const contract = rows[0]
-  if (!contract) throw new DomainError('계약이 없다', 404)
-  if (contract.party_id !== partyId) throw new DomainError('그 파티의 계약이 아니다', 400)
-  // 견적서는 고용의 값에 대한 근거다. 파티 자신의 계약에는 묶을 것이 없다
-  if (!contract.agent_ref) throw new DomainError('고용 계약이 아니다 — 에이전트가 없다', 400)
-
-  const { rowCount } = await pool.query(
-    'select 1 from party_role where party_id = $1 and filled_by = $2',
-    [partyId, actorRef],
-  )
-  if (rowCount === 0) throw new DomainError('그 파티의 역할 보유자가 아니다', 403)
-
-  await pool
-    .query(
-      `insert into contract_quote (contract_id, quote_ref, quote_hash, bound_by)
-       values ($1, $2, $3, $4)`,
-      [contractId, quote.ref, quote.hash, actorRef],
+    await client.query(
+      `insert into contract_ref (id, party_id, document_ref, document_hash, unit_price, agent_ref)
+       values ($1, $2, $3, $4, $5, $6)`,
+      [id, partyId, documentRef, documentHash, unitPrice ?? null, agentRef ?? null],
     )
-    .catch((error: { code?: string }) => {
-      if (error.code === '23505') throw new DomainError('이미 견적서가 묶인 계약이다', 409)
-      throw error
-    })
-}
+    if (quote) {
+      // **같은 트랜잭션이다.** 나누면 견적서 없는 고용 계약이 잠깐 존재하고,
+      // 그 사이에 확인이 들어오면 근거 없는 상태를 덮는다
+      await client.query(
+        `insert into contract_quote (contract_id, quote_ref, quote_hash, bound_by)
+         values ($1, $2, $3, $4)`,
+        [id, quote.ref, quote.hash, actorRef ?? ''],
+      )
+    }
+    return id
+  })
 
 export type Employment = { id: string; partyId: string; agentRef: string; charged: number }
 

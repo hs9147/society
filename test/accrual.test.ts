@@ -251,18 +251,11 @@ test('적립 뒤 고용이 그 파티 잔고에서 차감한다', async () => {
           document: { ref: 'a_guild://contracts/accrual', hash: 'sha256:ab' },
           unitPrice: 6,
           agentRef: agent.id,
+          quote: { ref: 'a_guild://quotes/accrual', hash: 'sha256:qa' },
         },
       })
     ).json() as { id: string }
   ).id
-
-  // 계약을 하고 견적서를 묶는다 — 묶기 전에는 확인이 막힌다
-  await app.inject({
-    method: 'POST',
-    url: `/parties/${partyId}/contracts/${contractId}/quote`,
-    headers: actor.auth,
-    payload: { quote: { ref: 'a_guild://quotes/accrual', hash: 'sha256:qa' } },
-  })
 
   for (const index of [0, 1]) {
     await app.inject({

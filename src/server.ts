@@ -30,14 +30,7 @@ import { routeKey } from './audience.js'
 import { choFam } from './display.js'
 import { accrue, consume, creditsFor, creditsOf, erase, grant, refund } from './ledger.js'
 import { listDecisions } from './policy-gate.js'
-import {
-  bindQuote,
-  hire,
-  listContracts,
-  registerContract,
-  reputationOf,
-  submitEvaluation,
-} from './registry.js'
+import { hire, listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
 const isNonEmptyString = (value: unknown): value is string =>
@@ -277,20 +270,19 @@ export const buildServer = (): FastifyInstance => {
     const unitPrice = typeof body['unitPrice'] === 'number' ? body['unitPrice'] : undefined
     // 에이전트를 계약이 갖는다 — 없으면 파티 자신의 계약이다
     const agentRef = isNonEmptyString(body['agentRef']) ? body['agentRef'] : undefined
-    const id = await registerContract(partyId, document.ref, document.hash, unitPrice, agentRef)
-    return reply.code(201).send({ id })
-  })
-
-  // 견적서를 계약에 **묶는다** — *"고용 계약을 하고 견적서를 묶는다"*(주관자).
-  // 계약이 먼저 서고 뒤에 묶이므로 등록과 나누어져 있다. 참조·해시만 받는다(I-2)
-  app.post('/parties/:partyId/contracts/:contractId/quote', async (request, reply) => {
-    const { partyId, contractId } = request.params as { partyId: string; contractId: string }
-    const body = (request.body ?? {}) as Record<string, unknown>
+    // **견적을 보고 계약한다**(주관자) — 견적서가 계약보다 먼저 있으므로 여기서
+    // 함께 온다. 고용 계약이면 필수다. 참조·해시만 받는다(I-2)
     const quote = readRefPair(body['quote'], 'quote')
-    if (!quote) throw new DomainError('quote가 없다', 400)
-
-    await bindQuote(partyId, contractId, quote, await actorOf(request))
-    return reply.code(204).send()
+    const id = await registerContract(
+      partyId,
+      document.ref,
+      document.hash,
+      unitPrice,
+      agentRef,
+      quote,
+      await actorOf(request),
+    )
+    return reply.code(201).send({ id })
   })
 
   // 고용 개시 — 계약 단가만큼 파티 잔고가 줄고, 모자라면 시작되지 않는다 (IR-2 §3).

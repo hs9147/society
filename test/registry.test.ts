@@ -321,21 +321,11 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
             document: { ref: `a_guild://contracts/${unitPrice ?? 'none'}`, hash: 'sha256:99' },
             agentRef: agent.id,
             ...(unitPrice === undefined ? {} : { unitPrice }),
+            ...(withQuote ? { quote: { ref: 'a_guild://quotes/1', hash: 'sha256:q1' } } : {}),
           },
         })
       ).json() as { id: string }
     ).id
-
-    // 계약을 하고 견적서를 묶는다 — 순서가 있다(주관자)
-    if (withQuote) {
-      const bound = await app.inject({
-        method: 'POST',
-        url: `/parties/${partyId}/contracts/${id}/quote`,
-        headers: lead().auth,
-        payload: { quote: { ref: 'a_guild://quotes/1', hash: 'sha256:q1' } },
-      })
-      assert.equal(bound.statusCode, 204)
-    }
     // 역할 보유자 전원이 그 계약을 확인한다 — 고용은 그 확인의 실행이다 (Q9-3 ①)
     for (const index of [0, 1]) {
       await app.inject({
@@ -359,10 +349,20 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
   // 단가 없는 계약으로는 열리지 않는다 — 얼마를 받기로 했는지가 사후에 정해진다
   assert.equal((await hire(await contractWith())).statusCode, 409)
 
-  // 견적서 없는 계약으로도 열리지 않는다 — 근거 없이 값만 있는 계약을 전원이
-  // 확인해도 무엇에 동의한 것인지가 사후에 정해진다.
-  // 그 앞에서 확인부터 막힌다: 묶기 전에 받은 확인은 근거 없는 상태를 덮는다
-  assert.equal((await hire(await contractWith(7, false))).statusCode, 409)
+  // 견적서 없는 고용 계약은 **등록 자체가 막힌다** — 견적을 보고 계약하므로
+  // 견적서 없이 선 계약은 아직 보지 않은 값에 대한 계약이다.
+  // (`hire`의 견적서 검사는 020 이전에 선 계약을 위해 남아 있다)
+  const noQuote = await app.inject({
+    method: 'POST',
+    url: `/parties/${partyId}/contracts`,
+    headers: lead().auth,
+    payload: {
+      document: { ref: 'a_guild://contracts/noquote', hash: 'sha256:99' },
+      unitPrice: 7,
+      agentRef: agent.id,
+    },
+  })
+  assert.equal(noQuote.statusCode, 400)
 
   // 잔고가 없으면 시작되지 않는다
   const paid = await contractWith(7)
@@ -407,6 +407,7 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
           document: { ref: 'a_guild://contracts/unconfirmed', hash: 'sha256:77' },
           agentRef: agent.id,
           unitPrice: 1,
+          quote: { ref: 'a_guild://quotes/unconfirmed', hash: 'sha256:qu' },
         },
       })
     ).json() as { id: string }
@@ -426,6 +427,7 @@ test('Q8-4 — 끝난 파티에는 새 비용을 붙이지 않는다', async () 
           document: { ref: 'a_guild://contracts/end', hash: 'sha256:aa' },
           unitPrice: 1,
           agentRef: (members[1] as Actor).participantId,
+          quote: { ref: 'a_guild://quotes/end', hash: 'sha256:qe' },
         },
       })
     ).json() as { id: string }
@@ -521,7 +523,7 @@ test('평가와 계약 참조는 append-only다', async () => {
   )
 })
 
-test('견적서는 계약을 하고 나서 묶는다 — 묶기 전에는 확인이 막힌다', async () => {
+test('견적을 보고 계약한다 — 고용 계약은 견적서 없이 서지 않는다', async () => {
   const partyId = await partyWith(2, 'Contracting')
   const agent = (
     await app.inject({
@@ -537,61 +539,52 @@ test('견적서는 계약을 하고 나서 묶는다 — 묶기 전에는 확인
     })
   ).json() as { id: string }
 
-  const contractOf = async (agentRef?: string): Promise<string> =>
-    (
-      (
-        await app.inject({
-          method: 'POST',
-          url: `/parties/${partyId}/contracts`,
-          headers: lead().auth,
-          payload: {
-            document: { ref: `a_guild://contracts/${randomUUID()}`, hash: 'sha256:99' },
-            unitPrice: 3,
-            ...(agentRef === undefined ? {} : { agentRef }),
-          },
-        })
-      ).json() as { id: string }
-    ).id
-
-  const bind = async (contractId: string, actor: Actor = lead()) =>
+  const register = async (payload: Record<string, unknown>) =>
     app.inject({
       method: 'POST',
-      url: `/parties/${partyId}/contracts/${contractId}/quote`,
-      headers: actor.auth,
-      payload: { quote: { ref: 'a_guild://quotes/x', hash: 'sha256:qx' } },
+      url: `/parties/${partyId}/contracts`,
+      headers: lead().auth,
+      payload: {
+        document: { ref: `a_guild://contracts/${randomUUID()}`, hash: 'sha256:99' },
+        unitPrice: 3,
+        ...payload,
+      },
     })
 
-  const confirm = async (contractId: string, actor: Actor) =>
-    app.inject({
-      method: 'POST',
-      url: `/parties/${partyId}/confirmations`,
-      headers: actor.auth,
-      payload: { contractId },
-    })
+  const quote = { ref: 'a_guild://quotes/x', hash: 'sha256:qx' }
 
-  const hiring = await contractOf(agent.id)
+  // ① 고용 계약에 견적서가 없으면 서지 않는다
+  assert.equal((await register({ agentRef: agent.id })).statusCode, 400)
 
-  // ① 묶기 전에는 확인이 막힌다 — 묶기 전에 받은 확인은 값의 근거가 없는
-  //    상태를 덮고, 뒤에 묶인 견적서는 아무도 확인하지 않은 것이 된다
-  assert.equal((await confirm(hiring, lead())).statusCode, 409)
+  // ② 파티 자신의 계약에는 묶을 자리가 없다 — 견적서는 고용의 값에 대한 근거다
+  assert.equal((await register({ quote })).statusCode, 400)
 
-  // ② 남의 파티 사람은 묶지 못한다
-  assert.equal((await bind(hiring, members[5] as Actor)).statusCode, 403)
+  // ③ 견적서를 보고 선 계약은 처음부터 세트다
+  const created = await register({ agentRef: agent.id, quote })
+  assert.equal(created.statusCode, 201)
+  const contractId = (created.json() as { id: string }).id
 
-  // ③ 묶으면 확인이 열린다
-  assert.equal((await bind(hiring)).statusCode, 204)
-  assert.equal((await confirm(hiring, lead())).statusCode, 204)
-
-  // ④ 한 계약에 견적서는 하나다 — 갈아끼우면 확인이 무엇을 덮었는지가
-  //    사후에 정해진다
-  assert.equal((await bind(hiring)).statusCode, 409)
-
-  // ⑤ 파티 자신의 계약에는 묶을 것이 없다 — 견적서는 고용의 값에 대한 근거다
-  assert.equal((await bind(await contractOf())).statusCode, 400)
-
-  // 묶인 견적서가 계약 목록에 함께 나온다
   const listed = (
     await app.inject({ method: 'GET', url: `/parties/${partyId}/contracts` })
-  ).json() as { id: string; quoteRef: string | null }[]
-  assert.equal(listed.find((row) => row.id === hiring)?.quoteRef, 'a_guild://quotes/x')
+  ).json() as { id: string; quoteRef: string | null; quoteHash: string | null }[]
+  const row = listed.find((item) => item.id === contractId)
+  assert.equal(row?.quoteRef, quote.ref)
+  assert.equal(row?.quoteHash, quote.hash)
+
+  // ④ 묶은 사람과 시각이 남는다 — 칸으로 뒀을 때는 보이지 않던 것이다
+  const { rows } = await pool.query<{ bound_by: string; bound_at: Date }>(
+    'select bound_by, bound_at from contract_quote where contract_id = $1',
+    [contractId],
+  )
+  assert.equal(rows[0]?.bound_by, lead().participantId)
+  assert.ok(rows[0]?.bound_at instanceof Date)
+
+  // ⑤ 확인은 그대로 열린다 — 세트가 계약이 선 순간 이미 정해졌다
+  const confirmed = await app.inject({
+    method: 'POST',
+    url: `/parties/${partyId}/confirmations`,
+    headers: lead().auth,
+    payload: { contractId },
+  })
+  assert.equal(confirmed.statusCode, 204)
 })

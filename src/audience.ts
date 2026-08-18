@@ -45,7 +45,6 @@ export const AUDIENCE: Record<string, Audience> = {
   'POST /parties/:partyId/transitions': 'user',
   'POST /parties/:partyId/confirmations': 'user',
   'POST /parties/:partyId/contracts': 'user',
-  'POST /parties/:partyId/contracts/:contractId/quote': 'user',
   'POST /parties/:partyId/employments': 'user',
   'POST /parties/:partyId/evaluations': 'user',
   'POST /parties/:partyId/accruals': 'user',
