@@ -253,6 +253,14 @@ export const spend = async (
  *
  * 멱등 키는 **하나**로 온다. `:index` 접미는 lot 분할의 일부이고 그 분할은
  * 이제 society 안의 일이므로, 여러 행이 같은 키를 공유한다.
+ *
+ * **`mode`를 `reason`에 남긴다.** 주관자가 가격을 *"호출 원가 · 운영 비용 배분 ·
+ * 이윤"*으로 계산하기로 정했고, **그 계산이 맞았는지는 모드별 호출 수를 세어야
+ * 볼 수 있다.** 원장이 그것을 아는 유일한 곳이다.
+ *
+ * **금액에서 모드를 되짚을 수 있다고 두면 가격이 바뀌는 날 끊긴다** — 값이
+ * 서로 달라 지금은 되짚이지만, 값이 바뀌면 같은 금액이 시기마다 다른 모드가
+ * 된다. **원장은 추가 전용이라 지난 행에 모드를 뒤늦게 붙일 수 없다.**
  */
 export const consume = async (input: ConsumeInput): Promise<ConsumeResult> => {
   const cost = costOf(input.mode)
@@ -262,6 +270,7 @@ export const consume = async (input: ConsumeInput): Promise<ConsumeResult> => {
     const spent = await spend(client, partyId, cost, {
       sessionId: input.sessionId,
       idempotencyKey: input.idempotencyKey,
+      reason: `session:${input.mode}`,
     })
     return { partyId, ...spent }
   })
