@@ -97,6 +97,51 @@ test('발행 통지는 수량만 받고 12개월 만료를 붙인다 (S-4)', asy
   assert.ok(!Object.keys(rows[0] as object).some((key) => /krw|amount_krw|price/.test(key)))
 })
 
+test('같은 멱등 키의 재전송은 lot을 하나 더 만들지 않는다 (S⑪)', async () => {
+  const key = `order-${randomUUID()}`
+  const first = await post('/ledger/purchase', {
+    issuer: issuerUrl,
+    subject: aliceSubject,
+    credits: 7,
+    idempotencyKey: key,
+  })
+  const second = await post('/ledger/purchase', {
+    issuer: issuerUrl,
+    subject: aliceSubject,
+    credits: 7,
+    idempotencyKey: key,
+  })
+
+  assert.equal(first.statusCode, 201)
+  assert.equal(second.statusCode, 201)
+
+  // ① 행이 하나이고 두 응답의 lotId가 같다
+  const { rows } = await pool.query<{ count: string }>(
+    'select count(*) from credit_lot where idempotency_key = $1',
+    [key],
+  )
+  assert.equal(rows[0]?.count, '1')
+  assert.equal(second.body['lotId'], first.body['lotId'])
+
+  // ② 만료도 같다 — 저장된 값을 돌려주지 않고 `now() + interval`을 다시
+  //    계산하면 행은 하나인데 두 응답이 서로 다른 만료를 말한다
+  assert.equal(second.body['expiresAt'], first.body['expiresAt'])
+
+  // 재전송이었다는 것이 응답에 보인다 (`consume`과 대칭)
+  assert.equal(first.body['replayed'], false)
+  assert.equal(second.body['replayed'], true)
+})
+
+test('멱등 키를 보내지 않으면 종전대로 lot이 둘 선다 (S⑪ 회귀)', async () => {
+  const before = await pool.query<{ count: string }>('select count(*) from credit_lot')
+  await post('/ledger/purchase', { issuer: issuerUrl, subject: aliceSubject, credits: 3 })
+  await post('/ledger/purchase', { issuer: issuerUrl, subject: aliceSubject, credits: 3 })
+  const after_ = await pool.query<{ count: string }>('select count(*) from credit_lot')
+
+  // 키를 보내는 쪽만 보호받는다 — 필수로 만들면 지금 도는 호출자가 깨진다
+  assert.equal(Number(after_.rows[0]?.count) - Number(before.rows[0]?.count), 2)
+})
+
 test('차감은 가격표로 금액을 정한다 — 부르는 쪽은 금액을 주지 않는다 (S-1)', async () => {
   const actor = await makeActor(app, 'ledger-bob')
   const subject = await subjectOf(actor.participantId)
