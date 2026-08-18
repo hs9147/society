@@ -17,7 +17,13 @@ export type ContractView = {
   id: string
   documentRef: string
   documentHash: string
-  /** 고용 단가(크레딧). 계약의 필수 항목이나 종전 계약에는 없다 */
+  /**
+   * **견적서 — 계약서와 세트다**(주관자 확정). 값의 근거가 여기 있다.
+   * 종전 계약에는 없어 `null`일 수 있고, **고용을 여는 자리에서 막는다.**
+   */
+  quoteRef: string | null
+  quoteHash: string | null
+  /** 고용 단가(팸). 계약의 필수 항목이나 종전 계약에는 없다 */
   unitPrice: number | null
   /** 이 계약이 들이는 에이전트. `null`이면 파티 자신의 계약이다 */
   agentRef: string | null
@@ -36,18 +42,29 @@ export const registerContract = async (
   documentHash: string,
   unitPrice?: number,
   agentRef?: string,
+  quote?: { ref: string; hash: string },
 ): Promise<string> => {
   const id = randomUUID()
   const { rowCount } = await pool.query('select 1 from party where id = $1', [partyId])
   if (rowCount === 0) throw new DomainError('파티가 없다', 404)
   if (unitPrice !== undefined && (!Number.isInteger(unitPrice) || unitPrice <= 0)) {
-    throw new DomainError('단가는 양의 정수(크레딧)다', 400)
+    throw new DomainError('단가는 양의 정수(팸)다', 400)
   }
 
   await pool.query(
-    `insert into contract_ref (id, party_id, document_ref, document_hash, unit_price, agent_ref)
-     values ($1, $2, $3, $4, $5, $6)`,
-    [id, partyId, documentRef, documentHash, unitPrice ?? null, agentRef ?? null],
+    `insert into contract_ref
+       (id, party_id, document_ref, document_hash, unit_price, agent_ref, quote_ref, quote_hash)
+     values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [
+      id,
+      partyId,
+      documentRef,
+      documentHash,
+      unitPrice ?? null,
+      agentRef ?? null,
+      quote?.ref ?? null,
+      quote?.hash ?? null,
+    ],
   )
   return id
 }
@@ -79,7 +96,10 @@ export const hire = async (
       party_id: string
       unit_price: number | null
       agent_ref: string | null
-    }>('select party_id, unit_price, agent_ref from contract_ref where id = $1', [contractId])
+      quote_ref: string | null
+    }>('select party_id, unit_price, agent_ref, quote_ref from contract_ref where id = $1', [
+      contractId,
+    ])
     const contract = rows[0]
     if (!contract) throw new DomainError('계약이 없다', 404)
     if (contract.party_id !== partyId) throw new DomainError('그 파티의 계약이 아니다', 400)
@@ -87,6 +107,11 @@ export const hire = async (
     // 값이 없는 채로 고용이 열리면 얼마를 받기로 했는지가 사후에 정해진다
     if (contract.unit_price === null) {
       throw new DomainError('계약에 단가가 없다 — 단가는 계약의 필수 항목이다', 409)
+    }
+    // **세트가 아니면 열지 않는다.** 근거 없이 값만 있는 계약을 전원이 확인해도
+    // 무엇에 동의한 것인지가 사후에 정해진다 — `unit_price`가 선 자리와 같다
+    if (!contract.quote_ref) {
+      throw new DomainError('계약에 견적서가 없다 — 계약서와 견적서는 세트다', 409)
     }
 
     const { rowCount } = await client.query(
@@ -139,8 +164,10 @@ export const listContracts = async (partyId: string): Promise<ContractView[]> =>
     document_hash: string
     unit_price: number | null
     agent_ref: string | null
+    quote_ref: string | null
+    quote_hash: string | null
   }>(
-    `select id, document_ref, document_hash, unit_price, agent_ref
+    `select id, document_ref, document_hash, unit_price, agent_ref, quote_ref, quote_hash
        from contract_ref where party_id = $1 order by created_at, id`,
     [partyId],
   )
@@ -172,6 +199,8 @@ export const listContracts = async (partyId: string): Promise<ContractView[]> =>
       id: row.id,
       documentRef: row.document_ref,
       documentHash: row.document_hash,
+      quoteRef: row.quote_ref,
+      quoteHash: row.quote_hash,
       unitPrice: row.unit_price === null ? null : Number(row.unit_price),
       agentRef: row.agent_ref,
       confirmedBy: refs.filter((ref) => confirmed.has(ref)),

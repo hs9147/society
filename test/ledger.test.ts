@@ -574,3 +574,77 @@ test('같은 멱등 키로 다른 대상·다른 수량이 오면 조용히 돌�
   )
   assert.equal(rows[0]?.count, '1')
 })
+
+test('차감이 어느 모드였는지 원장에 남는다 — 가격 계산을 사후에 볼 수 있다', async () => {
+  // 가격이 "호출 원가 · 운영 비용 배분 · 이윤"으로 계산되면 그 계산이 맞았는지는
+  // 모드별 호출 수를 세어야 본다. 금액에서 되짚는 것은 값이 바뀌는 날 끊긴다 —
+  // 같은 금액이 시기마다 다른 모드가 되고, 원장은 추가 전용이라 지난 행에
+  // 모드를 뒤늦게 붙일 수 없다
+  const actor = await makeActor(app, 'ledger-dave')
+  const subject = await subjectOf(actor.participantId)
+  const partyId = await soloPartyOf(actor.participantId)
+  await post('/ledger/purchase', { issuer: issuerUrl, subject, credits: 30 })
+
+  for (const mode of ['quick', 'deep']) {
+    const charged = await post('/ledger/consume', {
+      issuer: issuerUrl,
+      subject,
+      mode,
+      sessionId: randomUUID(),
+      idempotencyKey: randomUUID(),
+    })
+    assert.equal(charged.statusCode, 200)
+  }
+
+  const { rows } = await pool.query<{ reason: string; total: string }>(
+    `select reason, sum(amount) as total from credit_entry
+      where party_id = $1 and kind = 'consume' group by reason order by reason`,
+    [partyId],
+  )
+  assert.deepEqual(
+    rows.map((row) => [row.reason, Number(row.total)]),
+    [
+      ['session:deep', SESSION_COST['deep']],
+      ['session:quick', SESSION_COST['quick']],
+    ],
+  )
+})
+
+test('사용자 잔고는 표시 문자열을 계약값과 나란히 낸다. 운영 잔고는 아니다 (S⑥ ②)', async () => {
+  const actor = await makeActor(app, 'ledger-erin')
+  const subject = await subjectOf(actor.participantId)
+  const partyId = await soloPartyOf(actor.participantId)
+  await post('/ledger/purchase', { issuer: issuerUrl, subject, credits: 10000 })
+  await post('/ledger/consume', {
+    issuer: issuerUrl,
+    subject,
+    mode: 'quick',
+    sessionId: randomUUID(),
+    idempotencyKey: randomUUID(),
+  })
+
+  // 사용자 대면 — 계약값(정수 팸)은 그대로 있고 표현이 나란히 붙는다 (V-2)
+  const user = await app.inject({
+    method: 'GET',
+    url: `/parties/${partyId}/balance`,
+    headers: actor.auth,
+  })
+  const body = user.json() as Record<string, unknown>
+  const remaining = 10000 - (SESSION_COST['quick'] as number)
+  assert.equal(body['balance'], remaining)
+  // 1팸 = 0.001초팸이라 소수 셋째 자리가 정확히 팸의 자릿수다 — 반올림이 없다
+  assert.equal(body['balanceDisplay'], '9.999 초팸')
+  assert.equal(body['expiredDisplay'], '0.000 초팸')
+
+  // 운영 경로는 손대지 않는다 — 같은 creditsOf를 부르지만 표현이 붙지 않는다.
+  // 도메인 타입에 넣었으면 여기 섞였을 것이다
+  const ops = await app.inject({
+    method: 'GET',
+    url: `/ledger/balance?issuer=${encodeURIComponent(issuerUrl)}&subject=${encodeURIComponent(subject)}`,
+    headers: service,
+  })
+  const opsBody = ops.json() as Record<string, unknown>
+  assert.equal(opsBody['balance'], remaining)
+  assert.equal(opsBody['balanceDisplay'], undefined, '운영 응답에 사용자 언어가 섞였다')
+  assert.equal(opsBody['expiredDisplay'], undefined, '운영 응답에 사용자 언어가 섞였다')
+})

@@ -250,6 +250,7 @@ test('적립 뒤 고용이 그 파티 잔고에서 차감한다', async () => {
         payload: {
           document: { ref: 'a_guild://contracts/accrual', hash: 'sha256:ab' },
           unitPrice: 6,
+          quote: { ref: 'a_guild://quotes/accrual', hash: 'sha256:qa' },
           agentRef: agent.id,
         },
       })

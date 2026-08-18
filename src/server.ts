@@ -27,6 +27,7 @@ import {
   transition,
 } from './party.js'
 import { routeKey } from './audience.js'
+import { choFam } from './display.js'
 import { accrue, consume, creditsFor, creditsOf, erase, grant, refund } from './ledger.js'
 import { listDecisions } from './policy-gate.js'
 import { hire, listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
@@ -269,7 +270,17 @@ export const buildServer = (): FastifyInstance => {
     const unitPrice = typeof body['unitPrice'] === 'number' ? body['unitPrice'] : undefined
     // 에이전트를 계약이 갖는다 — 없으면 파티 자신의 계약이다
     const agentRef = isNonEmptyString(body['agentRef']) ? body['agentRef'] : undefined
-    const id = await registerContract(partyId, document.ref, document.hash, unitPrice, agentRef)
+    // 견적서는 계약서와 **세트**다(주관자 확정). 값의 근거가 여기 있다 —
+    // 여기서도 참조·해시만 받는다(I-2). 없는 계약은 고용을 열지 못한다
+    const quote = readRefPair(body['quote'], 'quote')
+    const id = await registerContract(
+      partyId,
+      document.ref,
+      document.hash,
+      unitPrice,
+      agentRef,
+      quote,
+    )
     return reply.code(201).send({ id })
   })
 
@@ -441,10 +452,24 @@ export const buildServer = (): FastifyInstance => {
     return reply.send(await creditsFor(query['issuer'], query['subject']))
   })
 
+  /**
+   * **사용자 대면이다**(`src/audience.ts`). 표시 문자열을 계약값과 **나란히**
+   * 싣고 값을 지우지 않는다(`V-2`).
+   *
+   * **붙이는 자리가 도메인이 아니라 여기인 이유:** `creditsFor`(운영 경로
+   * `GET /ledger/balance`)가 같은 `creditsOf`를 부른다. `CreditView`에 표시를
+   * 넣으면 **운영 응답에 사용자 언어가 섞이고**, 그것이 `S⑥`의 순서를 뒤집었을
+   * 때 나는 사고다.
+   */
   app.get('/parties/:partyId/balance', async (request, reply) => {
     const { partyId } = request.params as { partyId: string }
     await actorOf(request)
-    return reply.send(await creditsOf(partyId))
+    const view = await creditsOf(partyId)
+    return reply.send({
+      ...view,
+      balanceDisplay: choFam(view.balance),
+      expiredDisplay: choFam(view.expired),
+    })
   })
 
   // Gateway의 감사 증적 — mentor 요청에 참여자 식별자가 없다는 것이 여기서 확인된다
