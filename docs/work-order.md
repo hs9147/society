@@ -1163,3 +1163,59 @@ terra 규격에서 둘 다 nullable이 아니므로 `null`은 `FIELD_TYPE`으로
 terra `observation`에 `society.agent.consult` 1건이 섰다. **시험 132건 통과**(새로 둘).
 
 > **상대는 스텁이다.** 카드와 A2A 응답만 내는 최소 서버로 자문을 성립시켰다 — **확인한 것은 society→terra 경로이지 mentor의 A2A 표면이 아니다.** 그쪽은 `PUBLIC_ORIGIN`·`A2A_SERVICE_TOKENS` 배선이 여전히 남는다.
+
+---
+
+## 돌려 보지 않은 경로 훑기 — 계약 5종 중 둘이 남아 있었다 (2026-08-18)
+
+**`INFRA-9`에서 배운 것을 그대로 적용했다** — *"규격에 갈래가 둘이면 시험도 둘이어야 한다."* 계약 정의는 5종인데 terra에 실제로 닿아 본 것은 셋뿐이었다.
+
+| 이벤트 | 종전 | 지금 |
+|---|---|---|
+| `society.party.transition` | ✅ | ✅ |
+| `society.party.membership` | ✅ | **⚠️ 아래 ②** |
+| `society.agent.consult` | ❌ → `INFRA-9`에서 닫음 | ✅ |
+| **`society.evaluation.completed`** | **한 번도 안 닿았다** | **✅ 리허설 ④** |
+| **`society.recruitment`** | **society가 발신하지 않는다** | **그대로 — 아래 ①** |
+
+> **총괄 §22.1이 *"party.transition·membership·recruitment 셋은 도착했다"*로 적었다. 그 셋이 아니다.** §9.14의 셋은 `Draft→Recruiting` · `membership` · `Recruiting→Contracting`이고 **앞뒤 둘이 같은 `party.transition`이다.** `Recruiting`은 파티 *상태*이지 `society.recruitment` 이벤트가 아니다 — **총괄이 상태 이름을 이벤트 이름으로 읽었다.**
+
+### ① `society.recruitment` — 발신하지 않는다. terra 지표가 서지 않는다
+
+구현 순서 §5.2.2가 이미 적어 둔 그대로다. **위반은 아니다** — 다만 terra `role.fill_time`(역할 충원 시간)은 이 이벤트만을 입력으로 하므로 **영원히 계산되지 않는다.**
+
+**착수하려면 모집 수명주기(`posted`·`filled`·`expired`)가 society에 있어야 한다.** 지금은 역할이 `filled_by`로 채워지고 끝이라 `posted` 시각이 남지 않는다 — **없는 데이터를 이벤트로 만들 수는 없다.** 주관자 안건이다.
+
+### ② `roleKey` — society가 받는 값을 terra가 거부한다
+
+**리허설 ⑤가 새로 잡았다.**
+
+```
+society.party.membership = ROLE_KEY_FORMAT
+data.roleKey = "리허설"
+```
+
+| | |
+|---|---|
+| **terra** | `/^[a-z0-9][a-z0-9_-]{0,31}$/` — *"파티가 정의하는 값이라 전역 열거가 불가능하다. 형식만 검사한다"*(2차 답변 R-3) |
+| **society** | `POST /parties {roles: [...]}`가 **아무 문자열이나 받는다.** 시험도 `'도안'`·`'리허설'`을 쓴다 |
+
+**한글 역할명으로 만든 파티는 `membership` 지표가 통째로 사라진다.** society 쪽에서는 성공으로 보인다 — `X-1`과 같은 모양이다.
+
+> **고치지 않았다. 설계 결정이 필요하다.**
+>
+> | 안 | 대가 |
+> |---|---|
+> | **A. society가 슬러그로 제한** | 역할명이 화면에 그대로 나오던 것이 끊긴다 — **표시용 라벨을 따로 들어야 한다** |
+> | **B. terra가 형식을 넓힌다** | 키 공간의 상한이 사라진다. 형식 검사를 둔 이유가 그것이었다 |
+>
+> **어느 쪽이든 두 저장소가 함께 움직인다.** 총괄에 올린다.
+
+### 리허설에 남긴 것
+
+| 항목 | |
+|---|---|
+| **④** | `Evaluating → Settling`까지 걸어 `evaluation.completed`를 실제로 보낸다. **충원·확인 조건도 여기서 처음 지난다** |
+| **⑤** | **거부된 이벤트가 하나도 없다.** ①~④는 각자 자기 유형만 보므로 **옆 유형이 거부돼도 전부 통과로 읽힌다** — 그 눈먼 자리를 메운다 |
+
+**⑤가 지금 실패 상태로 남는다.** ②가 풀리기 전까지는 그것이 사실이다 — **초록으로 만들려고 한글 역할명을 피해 가면, 지표가 조용히 사라지는 상태를 리허설이 감춘다.**
