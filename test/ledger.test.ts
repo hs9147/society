@@ -609,3 +609,42 @@ test('차감이 어느 모드였는지 원장에 남는다 — 가격 계산을 
     ],
   )
 })
+
+test('사용자 잔고는 표시 문자열을 계약값과 나란히 낸다. 운영 잔고는 아니다 (S⑥ ②)', async () => {
+  const actor = await makeActor(app, 'ledger-erin')
+  const subject = await subjectOf(actor.participantId)
+  const partyId = await soloPartyOf(actor.participantId)
+  await post('/ledger/purchase', { issuer: issuerUrl, subject, credits: 10000 })
+  await post('/ledger/consume', {
+    issuer: issuerUrl,
+    subject,
+    mode: 'quick',
+    sessionId: randomUUID(),
+    idempotencyKey: randomUUID(),
+  })
+
+  // 사용자 대면 — 계약값(정수 팸)은 그대로 있고 표현이 나란히 붙는다 (V-2)
+  const user = await app.inject({
+    method: 'GET',
+    url: `/parties/${partyId}/balance`,
+    headers: actor.auth,
+  })
+  const body = user.json() as Record<string, unknown>
+  const remaining = 10000 - (SESSION_COST['quick'] as number)
+  assert.equal(body['balance'], remaining)
+  // 1팸 = 0.001초팸이라 소수 셋째 자리가 정확히 팸의 자릿수다 — 반올림이 없다
+  assert.equal(body['balanceDisplay'], '9.999 초팸')
+  assert.equal(body['expiredDisplay'], '0.000 초팸')
+
+  // 운영 경로는 손대지 않는다 — 같은 creditsOf를 부르지만 표현이 붙지 않는다.
+  // 도메인 타입에 넣었으면 여기 섞였을 것이다
+  const ops = await app.inject({
+    method: 'GET',
+    url: `/ledger/balance?issuer=${encodeURIComponent(issuerUrl)}&subject=${encodeURIComponent(subject)}`,
+    headers: service,
+  })
+  const opsBody = ops.json() as Record<string, unknown>
+  assert.equal(opsBody['balance'], remaining)
+  assert.equal(opsBody['balanceDisplay'], undefined, '운영 응답에 사용자 언어가 섞였다')
+  assert.equal(opsBody['expiredDisplay'], undefined, '운영 응답에 사용자 언어가 섞였다')
+})
