@@ -587,7 +587,7 @@ test('C2~C4 자문은 즉시 발행되고 adopted가 null이다', async () => {
 test('C1 자문은 72시간 창이 닫히기 전에는 발행되지 않는다', async () => {
   mode = 'completed'
   const party = (
-    await app.inject({ method: 'POST', url: '/parties', payload: { roles: ['도안'] } })
+    await app.inject({ method: 'POST', url: '/parties', payload: { roles: [{ key: 'design', label: '도안' }] } })
   ).json() as { partyId: string; channelId: string }
 
   await app.inject({
@@ -680,7 +680,7 @@ test('G-8 — 파티가 없는 채널은 발의자의 솔로 파티가 낸다', 
 test('G-8 — 파티 채널은 그 파티가 내고, 다른 파티를 지정하면 거부한다', async () => {
   mode = 'completed'
   const partyId = (
-    await app.inject({ method: 'POST', url: '/parties', payload: { roles: ['기획'] } })
+    await app.inject({ method: 'POST', url: '/parties', payload: { roles: [{ key: 'planning', label: '기획' }] } })
   ).json().partyId as string
   await app.inject({
     method: 'POST',
@@ -690,7 +690,7 @@ test('G-8 — 파티 채널은 그 파티가 내고, 다른 파티를 지정하�
   })
   await app.inject({
     method: 'PUT',
-    url: `/parties/${partyId}/roles/기획`,
+    url: `/parties/${partyId}/roles/planning`,
     headers: alice.auth,
     payload: { filledBy: alice.participantId },
   })
@@ -747,7 +747,7 @@ test("G-8 — 'solo'는 예약된 역할 이름이라 다인 파티가 쓸 수 �
 test('카드를 못 읽은 자문은 발행하지 않고 다음 주기로 미룬다', async () => {
   mode = 'completed'
   const party = (
-    await app.inject({ method: 'POST', url: '/parties', payload: { roles: ['도안'] } })
+    await app.inject({ method: 'POST', url: '/parties', payload: { roles: [{ key: 'design', label: '도안' }] } })
   ).json() as { partyId: string; channelId: string }
   await app.inject({
     method: 'POST',

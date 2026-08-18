@@ -37,25 +37,66 @@ export const ALLOWED_TRANSITIONS: Record<PartyState, PartyState[]> = {
   Cancelled: [],
 }
 
+/**
+ * 역할 키 형식 — **terra `ROLE_KEY_PATTERN`의 복제본이다. 정본은 terra에 있다.**
+ *
+ * `SUBJECT_RULE`(`outbox.ts`)과 같은 성격이고 같은 이유로 여기 둔다 — **어기면
+ * terra가 `ROLE_KEY_FORMAT`으로 버리는데 society 쪽에서는 성공으로 보인다.**
+ * 한글 역할명으로 만든 파티는 `society.party.membership`이 통째로 사라졌다.
+ *
+ * **입구에서 막는다**(`R8`). 발신 자리에 얹으면 **파티는 만들어지고 지표만
+ * 사라진다** — 고치기 전과 같은 상태다.
+ */
+export const ROLE_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
+
+/** 화면에 낼 이름의 상한. 키가 아니므로 형식은 보지 않는다 */
+const MAX_LABEL = 64
+
+export const assertRoleKey = (value: unknown): string => {
+  if (typeof value !== 'string' || !ROLE_KEY_PATTERN.test(value)) {
+    throw new DomainError(
+      `역할 키는 소문자 영숫자로 시작하고 '-'·'_'만 쓰며 32자 이하다 — terra가 그 밖의 값을 거부한다`,
+      400,
+    )
+  }
+  return value
+}
+
+/** `{ key, label }` 또는 키 문자열 하나. 라벨은 선택이다 */
+export type RoleInput = string | { key: string; label?: string }
+
+const normalizeRole = (input: RoleInput): { key: string; label: string | null } => {
+  if (typeof input === 'string') return { key: assertRoleKey(input), label: null }
+  if (input === null || typeof input !== 'object') {
+    throw new DomainError('역할은 문자열이거나 { key, label }이다', 400)
+  }
+  const label = input.label
+  if (label !== undefined && (typeof label !== 'string' || !label.trim() || label.length > MAX_LABEL)) {
+    throw new DomainError(`역할 라벨은 1~${MAX_LABEL}자 문자열이다`, 400)
+  }
+  return { key: assertRoleKey(input.key), label: label === undefined ? null : label.trim() }
+}
+
 export const createParty = async (
-  roleKeys: string[],
+  roles: RoleInput[],
 ): Promise<{ partyId: string; channelId: string }> =>
   transaction(async (client) => {
-    if (roleKeys.length === 0) throw new DomainError('역할이 최소 1개 필요하다', 400)
+    if (roles.length === 0) throw new DomainError('역할이 최소 1개 필요하다', 400)
+    const normalized = roles.map(normalizeRole)
     // 솔로 파티를 찾는 유일한 단서라 예약한다 — 다인 파티가 같은 이름을 쓰면
     // "이 사람의 솔로 파티"가 둘이 되어 부담 파티 기본값이 정해지지 않는다 (G-8)
-    if (roleKeys.includes(SOLO_ROLE_KEY)) {
+    if (normalized.some((role) => role.key === SOLO_ROLE_KEY)) {
       throw new DomainError(`'${SOLO_ROLE_KEY}'는 예약된 역할 이름이다`, 400)
     }
 
     const partyId = randomUUID()
     await client.query("insert into party (id, state) values ($1, 'Draft')", [partyId])
 
-    for (const roleKey of roleKeys) {
-      await client.query('insert into party_role (party_id, role_key) values ($1, $2)', [
-        partyId,
-        roleKey,
-      ])
+    for (const role of normalized) {
+      await client.query(
+        'insert into party_role (party_id, role_key, label) values ($1, $2, $3)',
+        [partyId, role.key, role.label],
+      )
     }
 
     // 파티 생성 시 C1 채널이 자동 개설되고 파티와 1:1 대응한다 (개발 기획서 §3)
@@ -467,8 +508,8 @@ export const getParty = async (partyId: string): Promise<PartyView> => {
   const party = rows[0]
   if (!party) throw new DomainError('파티가 없다', 404)
 
-  const roles = await pool.query<{ role_key: string; filled_by: string | null }>(
-    'select role_key, filled_by from party_role where party_id = $1 order by role_key',
+  const roles = await pool.query<{ role_key: string; label: string | null; filled_by: string | null }>(
+    'select role_key, label, filled_by from party_role where party_id = $1 order by role_key',
     [partyId],
   )
 
@@ -476,7 +517,13 @@ export const getParty = async (partyId: string): Promise<PartyView> => {
     id: partyId,
     state: party.state,
     channelId: party.channel_id,
-    roles: roles.rows.map((row) => ({ roleKey: row.role_key, filledBy: row.filled_by })),
+    // 라벨이 없으면 키를 그대로 보인다 — 화면이 빈칸을 만나지 않게 한다.
+    // 변환은 사실을 소유한 쪽이 한다(`V-4`)이므로 그 판정이 여기 있다
+    roles: roles.rows.map((row) => ({
+      roleKey: row.role_key,
+      label: row.label ?? row.role_key,
+      filledBy: row.filled_by,
+    })),
   }
 }
 

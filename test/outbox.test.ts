@@ -70,7 +70,7 @@ after(async () => {
 
 const runParty = async (): Promise<string> => {
   const created = (
-    await app.inject({ method: 'POST', url: '/parties', payload: { roles: ['도안'] } })
+    await app.inject({ method: 'POST', url: '/parties', payload: { roles: [{ key: 'design', label: '도안' }] } })
   ).json() as { partyId: string; channelId: string }
 
   await app.inject({
@@ -81,7 +81,7 @@ const runParty = async (): Promise<string> => {
   })
   await app.inject({
     method: 'PUT',
-    url: `/parties/${created.partyId}/roles/도안`,
+    url: `/parties/${created.partyId}/roles/design`,
     headers: alice.auth,
     payload: { filledBy: alice.participantId },
   })
@@ -283,7 +283,7 @@ test('전이 건수와 Outbox 적재 건수가 일치한다', async () => {
 
 test('메시지 본문이 어떤 이벤트에도 실리지 않는다', async () => {
   const created = (
-    await app.inject({ method: 'POST', url: '/parties', payload: { roles: ['도안'] } })
+    await app.inject({ method: 'POST', url: '/parties', payload: { roles: [{ key: 'design', label: '도안' }] } })
   ).json() as { partyId: string; channelId: string }
 
   await app.inject({
@@ -294,7 +294,7 @@ test('메시지 본문이 어떤 이벤트에도 실리지 않는다', async () 
   })
   await app.inject({
     method: 'PUT',
-    url: `/parties/${created.partyId}/roles/도안`,
+    url: `/parties/${created.partyId}/roles/design`,
     headers: alice.auth,
     payload: { filledBy: alice.participantId },
   })

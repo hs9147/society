@@ -70,7 +70,7 @@ const accrue = async (
 const teamParty = async (): Promise<string> => {
   const partyId = (
     (
-      await app.inject({ method: 'POST', url: '/parties', payload: { roles: ['갑', '을'] } })
+      await app.inject({ method: 'POST', url: '/parties', payload: { roles: [{ key: 'party-a', label: '갑' }, { key: 'party-b', label: '을' }] } })
     ).json() as { partyId: string }
   ).partyId
 
@@ -85,7 +85,7 @@ const teamParty = async (): Promise<string> => {
   }
 
   await move('Recruiting')
-  for (const [index, role] of ['갑', '을'].entries()) {
+  for (const [index, role] of ['party-a', 'party-b'].entries()) {
     await app.inject({
       method: 'PUT',
       url: `/parties/${partyId}/roles/${role}`,
@@ -138,7 +138,7 @@ test('만료가 임박한 lot을 옮겨도 만료일이 그대로다', async () 
   const partyId = await teamParty()
   await app.inject({
     method: 'PUT',
-    url: `/parties/${partyId}/roles/갑`,
+    url: `/parties/${partyId}/roles/party-a`,
     headers: (members[0] as Actor).auth,
     payload: { filledBy: actor.participantId },
   })
@@ -188,7 +188,7 @@ test('역할 보유자가 아니면 남의 파티에 적립하지 못한다', as
   const mine = await teamParty()
   await app.inject({
     method: 'PUT',
-    url: `/parties/${mine}/roles/갑`,
+    url: `/parties/${mine}/roles/party-a`,
     headers: (members[0] as Actor).auth,
     payload: { filledBy: outsider.participantId },
   })
