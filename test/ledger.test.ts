@@ -521,3 +521,56 @@ test('솔로 파티가 없는 신원은 차감할 자리가 없다', async () =>
   const denied = await post('/ledger/purchase', { issuer: issuerUrl, subject, credits: 1 })
   assert.equal(denied.statusCode, 409)
 })
+
+test('같은 멱등 키로 다른 대상·다른 수량이 오면 조용히 돌려주지 않는다 (S⑫ 보강)', async () => {
+  // 유니크 인덱스가 idempotency_key 하나에만 걸려 있어 **발급자를 가르지 않는다.**
+  // 키가 겹쳤을 때 그대로 돌려주면 "당신 크레딧이 저 파티에 들어갔다"고 조용히
+  // 답한다 — 돈이 느는 쪽이라 조용한 오배정보다 시끄러운 오류가 낫다
+  const key = `order-${randomUUID()}`
+  const other = await makeActor(app, 'ledger-carol')
+  const otherSubject = await subjectOf(other.participantId)
+
+  const first = await post('/ledger/purchase', {
+    issuer: issuerUrl,
+    subject: aliceSubject,
+    credits: 7,
+    idempotencyKey: key,
+  })
+  assert.equal(first.statusCode, 201)
+
+  // ① 같은 키, 다른 사람 — 남의 lot을 자기 것으로 받지 않는다
+  const crossed = await post('/ledger/purchase', {
+    issuer: issuerUrl,
+    subject: otherSubject,
+    credits: 7,
+    idempotencyKey: key,
+  })
+  assert.equal(crossed.statusCode, 409)
+
+  // ② 같은 키, 다른 수량 — 재전송이 아니라 키 재사용이다
+  const changed = await post('/ledger/purchase', {
+    issuer: issuerUrl,
+    subject: aliceSubject,
+    credits: 8,
+    idempotencyKey: key,
+  })
+  assert.equal(changed.statusCode, 409)
+
+  // ③ 막은 뒤에도 원래 재전송은 그대로 통한다
+  const replayed = await post('/ledger/purchase', {
+    issuer: issuerUrl,
+    subject: aliceSubject,
+    credits: 7,
+    idempotencyKey: key,
+  })
+  assert.equal(replayed.statusCode, 201)
+  assert.equal(replayed.body['replayed'], true)
+  assert.equal(replayed.body['lotId'], first.body['lotId'])
+
+  // 어느 경우에도 행은 하나다
+  const { rows } = await pool.query<{ count: string }>(
+    'select count(*) from credit_lot where idempotency_key = $1',
+    [key],
+  )
+  assert.equal(rows[0]?.count, '1')
+})

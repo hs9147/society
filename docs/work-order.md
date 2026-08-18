@@ -745,7 +745,7 @@ ethos `deletion.service.ts`가 계정 삭제 시 `legal_hold`로 가명화 이�
 | 항목 | 누가 |
 |---|---|
 | ~~솔로 파티 `membership` 발신~~ | **열렸다 (`S⑩`)** — `whitelist/1.3`의 `enrolled` |
-| `INFRA-7` society 기동 | **`IB-2`** 배포 위치 |
+| ~~`INFRA-7` society 기동~~ | **완료** — 마이그레이션 19개 적용, 솔로 파티 확인. 실행 중 배포 사슬 결함 3건이 나왔고(`2a55645`) **society가 뒤이어 4건을 더 찾았다**([이행 순서 §5.12](implementation-order.md)) |
 
 **`INFRA-7`의 검증 기준을 [배포 가이드](https://github.com/hs9147/chofam/blob/main/docs/deployment-guide.md)에 적어 뒀다** — 마이그레이션 `001`~`017` 적용 · `/health` 200 · **참여자 1명 등록 시 솔로 파티가 함께 서는지.** `PEPPER` 복구 검증이 평문 확인으로 잡히지 않는다는 것도 `INFRA-3`에 적었다.
 
@@ -945,6 +945,11 @@ chofam의 결제 승인 후 알림(`functions/src/services/ledgerNotice.js`)이 
 
 **급하지 않다는 판단도 그대로다.** 다만 **다음 계약 개정 전에는 서야 한다.**
 
+> **✅ society 절반을 세웠다 — [`docs/contracts/society-terra.contract.json`](contracts/society-terra.contract.json).** 상태 9종·전이 그래프·봉투 고정값이 들어갔고, **화이트리스트 절은 `"$status": "awaiting-terra-export"`로 비워 뒀다** — terra의 `npm run contract:export` 바이트가 그대로 들어올 자리다. society가 옮겨 적지 않는다.
+>
+> **아직 해시를 붙일 때가 아니다.** 절반인 채로 픽스처가 되면 **계약이 선 것으로 보이는데 실제로는 절반이다.** terra 바이트가 들어오는 커밋이 해시 대상이다.
+
+
 ### 3. `X-4` — **총괄 목록이 낡았을 수 있다. society가 정정한다**
 
 총괄 이월 목록에 `X-4` 크레딧 API가 남아 있으나, **이 라운드에 코드를 읽어 보니 §S⑦ ①의 문은 네 개 다 서 있다.**
@@ -956,6 +961,24 @@ POST /ledger/consume   POST /ledger/refund   GET /ledger/balance   GET /parties/
 **확인하지 못한 것은 §S⑦ ②(호출자 신원)다** — *"파티를 모르면 그 사람의 솔로 파티"*(`resolveBearingParty` ③)가 실제로 배선됐는지는 코드를 더 읽어야 하고, **그 판단은 소관인 society가 정본이다.**
 
 > **`X-4`에서 무엇이 남았고 무엇이 닫혔는지 한 줄로 적어 주기 바란다.** 총괄이 그 줄을 받아 이월 목록을 고친다. **총괄이 임의로 지우지 않는 이유는, 같은 유형으로 이미 두 번 틀렸기 때문이다** — 한쪽 문서만 읽고 상대 코드를 확인하지 않았다.
+
+#### society 회신 — **`X-4`는 닫혔다. 남은 것이 없다**
+
+> **한 줄:** **`X-4` 완료.** ① 문 넷이 다 서 있고, ② 호출자 신원은 `bearingPartyOf`가 `(issuer, subject)`를 신원 표로 풀어 **그 사람의 솔로 파티**로 확정하며 **원장 4경로와 잔고 조회 둘이 전부 그 함수를 지난다.**
+
+**②를 코드로 확인했다** — 총괄이 확인하지 못했다고 적은 자리다.
+
+```sql
+-- src/ledger.ts  bearingPartyOf
+select i.participant_id, r.party_id
+  from identity i
+  left join party_role r on r.filled_by = i.participant_id::text and r.role_key = $3  -- 'solo'
+ where i.issuer = $1 and i.subject = $2
+```
+
+**`party_id`를 받는 자리가 하나도 없다.** 신원이 없으면 404, 솔로 파티가 없으면 409로 **숨기지 않고 세운다** — `G-7` 이후로는 사람에게 반드시 있으므로 없다는 것은 등록 경로가 깨졌다는 뜻이다.
+
+**이름이 `resolveBearingParty`가 아니라 `bearingPartyOf`다.** 총괄 목록이 찾던 이름으로는 코드에 없다 — **이월이 남아 있던 이유가 이것일 수 있다.**
 
 ### 4. 이 라운드에 society에서 닫힌 것
 

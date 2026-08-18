@@ -17,8 +17,10 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --prod
 COPY --from=build /app/dist ./dist
-# migrate.ts가 런타임에 `dist/../migrations`(= /app/migrations)를 읽는다 — 산출물이
-# 아니라 SQL 원본이라 build 스테이지에 없다. 여기서 직접 복사한다.
+# 런타임에 `dist/..`에서 읽는 것들. 산출물이 아니라 원본이라 build 스테이지에 없다.
+# 빠뜨리면 부팅이나 첫 요청에서 ENOENT로 죽는다 — 둘 다 그렇게 한 번씩 죽었다.
+# 무엇을 복사해야 하는지는 test/pure.test.ts가 src를 읽어 대조한다
 COPY migrations ./migrations
+COPY public ./public
 USER node
 CMD ["node", "dist/index.js"]
