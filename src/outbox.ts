@@ -49,14 +49,21 @@ export const SUBJECT_RULE: Record<SocietyEventType, 'party' | 'forbidden'> = {
   'society.agent.consult': 'forbidden',
 }
 
-/** CloudEvents 1.0 구조화 모드 */
+/**
+ * CloudEvents 1.0 구조화 모드.
+ *
+ * **`subject`는 있거나 없다. `null`이 아니다.** CloudEvents는 선택 속성이
+ * *실려 있으면* `null`이 아니어야 한다고 못박고, terra의 검증도 **키의 존재**로
+ * 판정한다(`env['subject'] !== undefined`). `"subject": null`을 보내면
+ * `forbidden` 유형이 전부 `SUBJECT_RULE`로 거부된다.
+ */
 export type Envelope = {
   specversion: '1.0'
   id: string
   source: 'society'
   type: SocietyEventType
   time: string
-  subject: string | null
+  subject?: string
   datacontenttype: 'application/json'
   dataschema: 'society.event/1.0'
   data: Record<string, unknown>
@@ -106,7 +113,10 @@ export const buildEnvelope = (row: OutboxRow): Envelope => ({
   source: 'society',
   type: row.type,
   time: row.time.toISOString(),
-  subject: row.subject,
+  // **비었으면 키를 넣지 않는다.** `JSON.stringify`는 `null`을 그대로 싣고
+  // `undefined`만 지운다 — `subject: row.subject`는 `agent.consult`(`forbidden`)를
+  // 언제나 거부당하게 만들었다. 열에 값이 있을 때만 싣는다
+  ...(row.subject === null ? {} : { subject: row.subject }),
   datacontenttype: 'application/json',
   dataschema: 'society.event/1.0',
   data: row.data,

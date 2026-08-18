@@ -335,3 +335,37 @@ test('참여자 식별자는 가명으로만 나간다', async () => {
   assert.match(membership.data['participantPid'] as string, /^[A-Z2-7]+$/)
 })
 
+
+/**
+ * **`subject`는 있거나 없다. `null`이 아니다.**
+ *
+ * `INFRA-9` 리허설에서 `society.agent.consult`가 terra에 `SUBJECT_RULE`로 전부
+ * 거부됐다. terra는 **키의 존재**로 판정하는데(`env['subject'] !== undefined`)
+ * `JSON.stringify`가 `null`을 그대로 실어 보냈다.
+ *
+ * 종전 시험 셋(`party.transition`·`membership`·`recruitment`)은 전부 subject를
+ * **싣는** 유형이라 이것을 잡을 수 없었다.
+ */
+test('subject가 없는 유형은 키 자체를 싣지 않는다', async () => {
+  await transaction(async (client) => {
+    await enqueue(client, 'society.agent.consult', null, {
+      channelKind: 'C1',
+      agentId: null,
+      agentVersion: null,
+      adopted: false,
+      consultedAt: new Date().toISOString(),
+    })
+  })
+
+  received.length = 0
+  await drainOutbox(endpoint)
+
+  const consult = received.find((r) => r.envelope.type === 'society.agent.consult')
+  assert.ok(consult, 'agent.consult가 나가지 않았다')
+  assert.ok(
+    !('subject' in consult.envelope),
+    'subject 키가 실렸다 — terra가 forbidden 유형으로 거부한다',
+  )
+  // 직렬화까지 확인한다. 형만 보면 `undefined`가 남아 있어도 통과한다
+  assert.ok(!JSON.stringify(consult.envelope).includes('"subject"'))
+})
