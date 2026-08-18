@@ -18,8 +18,9 @@ export type ContractView = {
   documentRef: string
   documentHash: string
   /**
-   * **견적서 — 계약서와 세트다**(주관자 확정). 값의 근거가 여기 있다.
-   * 종전 계약에는 없어 `null`일 수 있고, **고용을 여는 자리에서 막는다.**
+   * **묶인 견적서.** *"고용 계약을 하고 견적서를 묶는다"*(주관자) — 계약이
+   * 먼저 서고 뒤에 묶이므로 **아직 안 묶인 계약은 `null`이다.**
+   * 그 상태로는 확인도 고용도 열리지 않는다.
    */
   quoteRef: string | null
   quoteHash: string | null
@@ -42,7 +43,6 @@ export const registerContract = async (
   documentHash: string,
   unitPrice?: number,
   agentRef?: string,
-  quote?: { ref: string; hash: string },
 ): Promise<string> => {
   const id = randomUUID()
   const { rowCount } = await pool.query('select 1 from party where id = $1', [partyId])
@@ -52,21 +52,55 @@ export const registerContract = async (
   }
 
   await pool.query(
-    `insert into contract_ref
-       (id, party_id, document_ref, document_hash, unit_price, agent_ref, quote_ref, quote_hash)
-     values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [
-      id,
-      partyId,
-      documentRef,
-      documentHash,
-      unitPrice ?? null,
-      agentRef ?? null,
-      quote?.ref ?? null,
-      quote?.hash ?? null,
-    ],
+    `insert into contract_ref (id, party_id, document_ref, document_hash, unit_price, agent_ref)
+     values ($1, $2, $3, $4, $5, $6)`,
+    [id, partyId, documentRef, documentHash, unitPrice ?? null, agentRef ?? null],
   )
   return id
+}
+
+/**
+ * 견적서를 계약에 **묶는다** — *"고용 계약을 하고 견적서를 묶는다"*(주관자).
+ *
+ * **참조·해시만 받는다**(`I-2`). 견적 내역을 society가 들이면 원가와 운영비의
+ * 정본이 여기 하나 더 생긴다.
+ *
+ * **한 계약에 하나이고 바꿀 수 없다**(기본 키 + 추가 전용). 바꾸려면 새 계약을
+ * 세우고 확인을 다시 받는다 — **묶인 뒤에 갈아끼울 수 있으면 확인이 무엇을
+ * 덮었는지가 사후에 정해진다.**
+ */
+export const bindQuote = async (
+  partyId: string,
+  contractId: string,
+  quote: { ref: string; hash: string },
+  actorRef: string,
+): Promise<void> => {
+  const { rows } = await pool.query<{ party_id: string; agent_ref: string | null }>(
+    'select party_id, agent_ref from contract_ref where id = $1',
+    [contractId],
+  )
+  const contract = rows[0]
+  if (!contract) throw new DomainError('계약이 없다', 404)
+  if (contract.party_id !== partyId) throw new DomainError('그 파티의 계약이 아니다', 400)
+  // 견적서는 고용의 값에 대한 근거다. 파티 자신의 계약에는 묶을 것이 없다
+  if (!contract.agent_ref) throw new DomainError('고용 계약이 아니다 — 에이전트가 없다', 400)
+
+  const { rowCount } = await pool.query(
+    'select 1 from party_role where party_id = $1 and filled_by = $2',
+    [partyId, actorRef],
+  )
+  if (rowCount === 0) throw new DomainError('그 파티의 역할 보유자가 아니다', 403)
+
+  await pool
+    .query(
+      `insert into contract_quote (contract_id, quote_ref, quote_hash, bound_by)
+       values ($1, $2, $3, $4)`,
+      [contractId, quote.ref, quote.hash, actorRef],
+    )
+    .catch((error: { code?: string }) => {
+      if (error.code === '23505') throw new DomainError('이미 견적서가 묶인 계약이다', 409)
+      throw error
+    })
 }
 
 export type Employment = { id: string; partyId: string; agentRef: string; charged: number }
@@ -97,9 +131,12 @@ export const hire = async (
       unit_price: number | null
       agent_ref: string | null
       quote_ref: string | null
-    }>('select party_id, unit_price, agent_ref, quote_ref from contract_ref where id = $1', [
-      contractId,
-    ])
+    }>(
+      `select c.party_id, c.unit_price, c.agent_ref, q.quote_ref
+         from contract_ref c left join contract_quote q on q.contract_id = c.id
+        where c.id = $1`,
+      [contractId],
+    )
     const contract = rows[0]
     if (!contract) throw new DomainError('계약이 없다', 404)
     if (contract.party_id !== partyId) throw new DomainError('그 파티의 계약이 아니다', 400)
@@ -167,8 +204,10 @@ export const listContracts = async (partyId: string): Promise<ContractView[]> =>
     quote_ref: string | null
     quote_hash: string | null
   }>(
-    `select id, document_ref, document_hash, unit_price, agent_ref, quote_ref, quote_hash
-       from contract_ref where party_id = $1 order by created_at, id`,
+    `select c.id, c.document_ref, c.document_hash, c.unit_price, c.agent_ref,
+            q.quote_ref, q.quote_hash
+       from contract_ref c left join contract_quote q on q.contract_id = c.id
+      where c.party_id = $1 order by c.created_at, c.id`,
     [partyId],
   )
 

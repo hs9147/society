@@ -196,11 +196,21 @@ export const confirm = async (
     if (rowCount === 0) throw new DomainError('역할 보유자가 아니다', 403)
 
     if (contractId) {
-      const { rowCount: found } = await client.query(
-        'select 1 from contract_ref where id = $1 and party_id = $2',
+      const { rows } = await client.query<{ agent_ref: string | null; quote_ref: string | null }>(
+        `select c.agent_ref, q.quote_ref
+           from contract_ref c left join contract_quote q on q.contract_id = c.id
+          where c.id = $1 and c.party_id = $2`,
         [contractId, partyId],
       )
-      if (found === 0) throw new DomainError('그 파티의 계약이 아니다', 400)
+      const contract = rows[0]
+      if (!contract) throw new DomainError('그 파티의 계약이 아니다', 400)
+
+      // **견적서가 묶이기 전에는 확인하지 않는다.** 순서가 *"고용 계약을 하고
+      // 견적서를 묶는다"*(주관자)이므로, 묶기 전에 받은 확인은 **값의 근거가
+      // 없는 상태를 덮는다** — 뒤에 묶인 견적서는 아무도 확인하지 않은 것이 된다
+      if (contract.agent_ref && !contract.quote_ref) {
+        throw new DomainError('견적서가 묶이지 않은 고용 계약이다', 409)
+      }
     }
 
     await client.query(

@@ -30,7 +30,14 @@ import { routeKey } from './audience.js'
 import { choFam } from './display.js'
 import { accrue, consume, creditsFor, creditsOf, erase, grant, refund } from './ledger.js'
 import { listDecisions } from './policy-gate.js'
-import { hire, listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
+import {
+  bindQuote,
+  hire,
+  listContracts,
+  registerContract,
+  reputationOf,
+  submitEvaluation,
+} from './registry.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
 const isNonEmptyString = (value: unknown): value is string =>
@@ -270,18 +277,20 @@ export const buildServer = (): FastifyInstance => {
     const unitPrice = typeof body['unitPrice'] === 'number' ? body['unitPrice'] : undefined
     // 에이전트를 계약이 갖는다 — 없으면 파티 자신의 계약이다
     const agentRef = isNonEmptyString(body['agentRef']) ? body['agentRef'] : undefined
-    // 견적서는 계약서와 **세트**다(주관자 확정). 값의 근거가 여기 있다 —
-    // 여기서도 참조·해시만 받는다(I-2). 없는 계약은 고용을 열지 못한다
-    const quote = readRefPair(body['quote'], 'quote')
-    const id = await registerContract(
-      partyId,
-      document.ref,
-      document.hash,
-      unitPrice,
-      agentRef,
-      quote,
-    )
+    const id = await registerContract(partyId, document.ref, document.hash, unitPrice, agentRef)
     return reply.code(201).send({ id })
+  })
+
+  // 견적서를 계약에 **묶는다** — *"고용 계약을 하고 견적서를 묶는다"*(주관자).
+  // 계약이 먼저 서고 뒤에 묶이므로 등록과 나누어져 있다. 참조·해시만 받는다(I-2)
+  app.post('/parties/:partyId/contracts/:contractId/quote', async (request, reply) => {
+    const { partyId, contractId } = request.params as { partyId: string; contractId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    const quote = readRefPair(body['quote'], 'quote')
+    if (!quote) throw new DomainError('quote가 없다', 400)
+
+    await bindQuote(partyId, contractId, quote, await actorOf(request))
+    return reply.code(204).send()
   })
 
   // 고용 개시 — 계약 단가만큼 파티 잔고가 줄고, 모자라면 시작되지 않는다 (IR-2 §3).
