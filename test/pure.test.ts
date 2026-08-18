@@ -5,6 +5,7 @@
  * 검증되어야 한다. `pnpm test:pure`로 따로 돌린다.
  */
 import assert from 'node:assert/strict'
+import { readFile, readdir } from 'node:fs/promises'
 import { test } from 'node:test'
 import { ALLOWED_TRANSITIONS, type PartyState } from '../src/party.js'
 import { EVENT_TYPES, M1_EMITTED, SUBJECT_RULE } from '../src/outbox.js'
@@ -119,4 +120,31 @@ test('가명 ID가 pepper에 의존하고 결정적이다', async () => {
 
   process.env['PEPPER'] = 'another-pepper'
   assert.notEqual(pid('participant', 'alice'), first, 'pepper가 바뀌었는데 pid가 같다')
+})
+
+/**
+ * 런타임에 `dist/..`에서 읽는 디렉터리는 이미지에 복사돼야 한다.
+ *
+ * **두 번 같은 방식으로 죽었다** — `migrations/`가 없어 부팅에서, `public/`이
+ * 없어 첫 `/dev` 요청에서. 산출물이 아니라 원본이라 `COPY --from=build /app/dist`에
+ * 딸려 오지 않고, **컨테이너를 띄우기 전에는 아무것도 걸리지 않는다** (`R8`).
+ */
+test('런타임에 읽는 디렉터리가 전부 이미지에 복사된다', async () => {
+  const root = new URL('../', import.meta.url)
+  const dockerfile = await readFile(new URL('Dockerfile', root), 'utf8')
+  const sources = await readdir(new URL('src/', root), { recursive: true })
+
+  let checked = 0
+  for (const file of sources) {
+    if (!file.endsWith('.ts')) continue
+    const source = await readFile(new URL(`src/${file}`, root), 'utf8')
+    for (const [, dir] of source.matchAll(/import\.meta\.dirname, '\.\.', '([^']+)'/g)) {
+      // `dist/..`가 /app인 것은 src 바로 아래일 때뿐이다. 더 깊은 곳에서 같은
+      // 표현을 쓰면 가리키는 곳이 달라지므로 이 시험의 판정이 성립하지 않는다
+      assert.ok(!file.includes('/'), `${file}이 dist/..를 읽는다 — 그 자리는 /app이 아니다`)
+      assert.match(dockerfile, new RegExp(`^COPY ${dir} `, 'm'), `${dir}/가 이미지에 없다`)
+      checked += 1
+    }
+  }
+  assert.ok(checked > 0, '읽는 자리를 하나도 못 찾았다 — 표현이 바뀌었으면 이 시험이 조용해진다')
 })

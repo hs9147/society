@@ -517,3 +517,53 @@ export const SESSION_COST: Record<string, number> = { quick: 1, deep: 5, family:
 |---|---|
 | 지시 목록에 **`Delivered`가 빠졌다** | 8개가 적혔고 상태는 9개다. `Executing`으로 되돌아가는 유일한 상태여서 **검수 반려 자리가 이름 없이 남는다** |
 | **솔로 파티는 상태를 표시하지 않는다**를 §3에 함께 청했다 | `P-1`로 개인 = 솔로 파티이고 `Recruiting`에 영구히 머문다 — **모든 개인 화면에 "모집"이 뜬다.** society가 여기서 다른 낱말을 두면 같은 값이 화면마다 둘로 불린다(`V-4`) |
+
+### 5.12 배포 사슬 — `INFRA-7` 실행 뒤에 남아 있던 결함 4건
+
+`INFRA-7` 배포에서 세 건이 나왔고(compose 환경변수 미배선 · pnpm 빌드 게이트 · `migrations/` 미복사), **같은 사슬을 이어 훑어 네 건을 더 찾았다.** 셋은 배포하지 않으면 드러나지 않고 **하나는 데이터가 걸린다.**
+
+#### ① `postgres:18`에서 named volume이 빈 채로 남는다 — **가장 무겁다**
+
+`PG-1`이 18로 확정돼 이미지를 올렸는데 **마운트 위치가 따라가지 않았다.**
+
+```yaml
+- society-db:/var/lib/postgresql/data   # 16의 경로
+```
+
+공식 이미지가 18에서 **`PGDATA`를 버전별 경로(`/var/lib/postgresql/18/docker`)로 옮겼고 선언된 `VOLUME`도 `/var/lib/postgresql`로 바꿨다.** 종전 경로에 named volume을 걸면 **데이터는 이미지가 만든 익명 볼륨에 쌓이고 `society-db`는 빈 채로 남는다.**
+
+**조용한 형태가 나쁘다** — DB는 정상으로 뜨고 마이그레이션도 돌고 `/health`도 200이다. **백업이 `society-db`를 보고 있으면 아무것도 받지 못하고, 그 사실은 복구할 때 드러난다.**
+
+→ `society-db:/var/lib/postgresql`로 고쳤다.
+
+> **이미 뜬 인스턴스가 있으면 볼륨을 바꾸는 것만으로는 데이터가 따라오지 않는다.** 새 경로는 비어 있어 `initdb`가 새로 돌고, 종전 데이터는 익명 볼륨에 남는다(지워지지는 않는다). **옮길 데이터가 있으면 덤프·복원을 거쳐야 한다.** `INFRA-7`은 리허설이었으므로 버려도 되는지는 실행한 쪽이 판단한다.
+
+#### ② `public/`이 이미지에 없다 — `GET /dev`가 컨테이너에서 죽는다
+
+`src/server.ts`가 런타임에 `dist/../public/dev.html`을 읽는데 Dockerfile이 `dist`와 `migrations`만 복사했다. **방금 고친 `migrations` 미복사와 같은 부류이고, 그것이 두 번째다.**
+
+`INFRA-7`의 검증 기준이 마이그레이션·`/health`·솔로 파티여서 이 경로만 안 밟혔다. **출시 표면(slime)이 아직 없어 지금은 이것이 유일한 화면이다.**
+
+#### 같은 사고가 세 번째로 나지 않게 — 시험으로 옮겼다 (`R8`)
+
+`src`를 읽어 **`import.meta.dirname, '..', 'X'` 꼴을 전부 찾아 Dockerfile에 `COPY X`가 있는지 대조한다**(`test/pure.test.ts`, DB 없이 돈다).
+
+**시험이 실제로 잡는지 확인했다** — `COPY public` 줄을 빼고 돌려 `public/가 이미지에 없다`로 실패하는 것을 보고 되돌렸다. **표현이 바뀌어 하나도 못 찾으면 그것도 실패로 잡는다** — 조용히 통과하는 시험은 없느니만 못하다.
+
+> 판정이 성립하는 것은 `src` 바로 아래일 때뿐이다(`dist/..`가 `/app`이다). 더 깊은 곳에서 같은 표현이 나오면 **시험이 그 사실을 실패로 알린다** — 조용히 넘기지 않는다.
+
+#### ③ `.env.example`에 `POSTGRES_PASSWORD`가 없었다
+
+compose가 `${POSTGRES_PASSWORD:?…}`로 required로 요구하는데 템플릿에 그 이름이 없었다. **README가 시키는 대로 `.env.example`을 복사하면 `docker compose up`이 시작하지 못한다.**
+
+#### ④ README가 아직 `PostgreSQL 16`이었다
+
+`PG-1` 확정과 compose는 18인데 README만 16이라 **정본이 둘이었다.** 18로 고쳤다.
+
+`docs/feasible-scope.md`·`work-order-answer-5.md`의 16은 **그대로 뒀다** — 그것은 요구사항이 아니라 **측정 기록**이고, 그 수치가 나온 환경이 16이었다.
+
+#### 검증하지 못한 것 — **PostgreSQL 18에서 한 번도 안 돌렸다**
+
+이 세션의 PostgreSQL은 **16**이고, 전 스위트 121건과 마이그레이션 19개는 **16에서만** 통과했다. **18은 apt에도 없고 docker 데몬도 없어 세울 수 없었다.**
+
+쓰는 것(`nulls not distinct`·advisory lock·`information_schema`·추가 전용 트리거)에 18에서 사라진 것은 없지만 **확인한 것과 확인하지 않은 것은 다르다.** 배포 환경에서 마이그레이션 19개가 18에 적용되는지가 **아직 열려 있다** — `INFRA-7` 실행이 18로 다시 도는 자리에서 닫힌다.

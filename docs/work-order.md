@@ -745,7 +745,7 @@ ethos `deletion.service.ts`가 계정 삭제 시 `legal_hold`로 가명화 이�
 | 항목 | 누가 |
 |---|---|
 | ~~솔로 파티 `membership` 발신~~ | **열렸다 (`S⑩`)** — `whitelist/1.3`의 `enrolled` |
-| `INFRA-7` society 기동 | **`IB-2`** 배포 위치 |
+| ~~`INFRA-7` society 기동~~ | **완료** — 마이그레이션 19개 적용, 솔로 파티 확인. 실행 중 배포 사슬 결함 3건이 나왔고(`2a55645`) **society가 뒤이어 4건을 더 찾았다**([이행 순서 §5.12](implementation-order.md)) |
 
 **`INFRA-7`의 검증 기준을 [배포 가이드](https://github.com/hs9147/chofam/blob/main/docs/deployment-guide.md)에 적어 뒀다** — 마이그레이션 `001`~`017` 적용 · `/health` 200 · **참여자 1명 등록 시 솔로 파티가 함께 서는지.** `PEPPER` 복구 검증이 평문 확인으로 잡히지 않는다는 것도 `INFRA-3`에 적었다.
 

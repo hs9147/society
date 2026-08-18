@@ -5,8 +5,13 @@ services:
       POSTGRES_USER: society
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD가 필요하다}
       POSTGRES_DB: society
+    # **18부터 마운트 위치가 바뀌었다.** PGDATA가 버전별 경로
+    # (`/var/lib/postgresql/18/docker`)로 옮겨졌고 이미지가 선언한 VOLUME도
+    # `/var/lib/postgresql`이다. 종전 경로(`.../data`)에 named volume을 걸면
+    # **데이터는 익명 볼륨에 쌓이고 society-db는 빈 채로 남는다** — 백업이
+    # 그 볼륨을 보고 있으면 아무것도 받지 못한다.
     volumes:
-      - society-db:/var/lib/postgresql/data
+      - society-db:/var/lib/postgresql
     # shared_buffers는 기본값(128MB)에서 시작한다 — 호스트에 PG가 5개다 (업무지시서 S-1)
     mem_limit: 768m
     healthcheck:

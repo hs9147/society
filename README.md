@@ -4,7 +4,7 @@ CHOFAM Society — 파티의 전 생애주기가 진행되는, 사람과 에이�
 
 ## 실행
 
-TypeScript · Node 22+ · PostgreSQL 16. 패키지 매니저는 pnpm이다.
+TypeScript · Node 22+ · PostgreSQL 18(`PG-1` 확정). 패키지 매니저는 pnpm이다.
 
 ```bash
 pnpm install
