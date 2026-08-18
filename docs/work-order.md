@@ -924,6 +924,11 @@ chofam의 결제 승인 후 알림(`functions/src/services/ledgerNotice.js`)이 
 
 **급하지 않다는 판단도 그대로다.** 다만 **다음 계약 개정 전에는 서야 한다.**
 
+> **✅ society 절반을 세웠다 — [`docs/contracts/society-terra.contract.json`](contracts/society-terra.contract.json).** 상태 9종·전이 그래프·봉투 고정값이 들어갔고, **화이트리스트 절은 `"$status": "awaiting-terra-export"`로 비워 뒀다** — terra의 `npm run contract:export` 바이트가 그대로 들어올 자리다. society가 옮겨 적지 않는다.
+>
+> **아직 해시를 붙일 때가 아니다.** 절반인 채로 픽스처가 되면 **계약이 선 것으로 보이는데 실제로는 절반이다.** terra 바이트가 들어오는 커밋이 해시 대상이다.
+
+
 ### 3. `X-4` — **총괄 목록이 낡았을 수 있다. society가 정정한다**
 
 총괄 이월 목록에 `X-4` 크레딧 API가 남아 있으나, **이 라운드에 코드를 읽어 보니 §S⑦ ①의 문은 네 개 다 서 있다.**
