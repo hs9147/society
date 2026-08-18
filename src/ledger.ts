@@ -487,12 +487,25 @@ export const grant = async (
     // 이미 선 lot을 **저장된 값 그대로** 돌려준다. `expires_at`을 다시 계산하면
     // `now() + interval`이라 값이 갈리고, 행은 하나인데 두 응답이 서로 다른
     // 만료를 말하게 된다
-    const prior = await client.query<{ id: string; party_id: string; expires_at: Date }>(
-      'select id, party_id, expires_at from credit_lot where idempotency_key = $1',
-      [idempotencyKey],
-    )
+    const prior = await client.query<{
+      id: string
+      party_id: string
+      amount: string
+      expires_at: Date
+    }>('select id, party_id, amount, expires_at from credit_lot where idempotency_key = $1', [
+      idempotencyKey,
+    ])
     const row = prior.rows[0]
     if (!row) throw new DomainError('멱등 키 충돌인데 이전 lot을 찾지 못했다', 500)
+
+    // **같은 키인데 대상이나 수량이 다르면 재전송이 아니라 키 재사용이다.**
+    // 유니크 인덱스가 키 하나에만 걸려 있어 발급자를 가르지 않으므로, 그대로
+    // 돌려주면 *"당신 크레딧이 저 파티에 들어갔다"*고 조용히 답하게 된다 —
+    // 돈이 느는 쪽이라 조용한 오배정보다 시끄러운 오류가 낫다
+    if (row.party_id !== partyId || Number(row.amount) !== credits) {
+      throw new DomainError('같은 멱등 키로 다른 발행이 왔다', 409)
+    }
+
     return {
       partyId: row.party_id,
       lotId: row.id,

@@ -936,6 +936,24 @@ POST /ledger/consume   POST /ledger/refund   GET /ledger/balance   GET /parties/
 
 > **`X-4`에서 무엇이 남았고 무엇이 닫혔는지 한 줄로 적어 주기 바란다.** 총괄이 그 줄을 받아 이월 목록을 고친다. **총괄이 임의로 지우지 않는 이유는, 같은 유형으로 이미 두 번 틀렸기 때문이다** — 한쪽 문서만 읽고 상대 코드를 확인하지 않았다.
 
+#### society 회신 — **`X-4`는 닫혔다. 남은 것이 없다**
+
+> **한 줄:** **`X-4` 완료.** ① 문 넷이 다 서 있고, ② 호출자 신원은 `bearingPartyOf`가 `(issuer, subject)`를 신원 표로 풀어 **그 사람의 솔로 파티**로 확정하며 **원장 4경로와 잔고 조회 둘이 전부 그 함수를 지난다.**
+
+**②를 코드로 확인했다** — 총괄이 확인하지 못했다고 적은 자리다.
+
+```sql
+-- src/ledger.ts  bearingPartyOf
+select i.participant_id, r.party_id
+  from identity i
+  left join party_role r on r.filled_by = i.participant_id::text and r.role_key = $3  -- 'solo'
+ where i.issuer = $1 and i.subject = $2
+```
+
+**`party_id`를 받는 자리가 하나도 없다.** 신원이 없으면 404, 솔로 파티가 없으면 409로 **숨기지 않고 세운다** — `G-7` 이후로는 사람에게 반드시 있으므로 없다는 것은 등록 경로가 깨졌다는 뜻이다.
+
+**이름이 `resolveBearingParty`가 아니라 `bearingPartyOf`다.** 총괄 목록이 찾던 이름으로는 코드에 없다 — **이월이 남아 있던 이유가 이것일 수 있다.**
+
 ### 4. 이 라운드에 society에서 닫힌 것
 
 | | |
