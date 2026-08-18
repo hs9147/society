@@ -19,6 +19,7 @@ import {
 import {
   type Evidence,
   type PartyState,
+  type RoleInput,
   confirm,
   createParty,
   fillRole,
@@ -153,13 +154,32 @@ export const buildServer = (): FastifyInstance => {
     return reply.send(await listMessages(channelId, after ? Number(after) : 0))
   })
 
+  /**
+   * **역할 키는 terra 형식의 슬러그다**(`ROLE_KEY_FORMAT`) — 아무 문자열이나
+   * 받으면 `membership`이 전부 거부되고 society 쪽에서는 성공으로 보인다.
+   *
+   * 사람이 지은 이름은 `name`에 담는다. **계약값과 나란히 간다**(`V-2`) —
+   * 문자열만 주면 이름 없는 역할이고, 그 형태가 종전 호출과 같다.
+   */
   app.post('/parties', async (request, reply) => {
     const body = (request.body ?? {}) as Record<string, unknown>
     const roles = body['roles']
-    if (!Array.isArray(roles) || !roles.every(isNonEmptyString)) {
-      throw new DomainError('roles는 역할 키 문자열 배열이다', 400)
+    if (!Array.isArray(roles) || roles.length === 0) {
+      throw new DomainError('roles는 역할 배열이다', 400)
     }
-    const created = await createParty(roles)
+
+    const parsed = roles.map((role): RoleInput => {
+      if (isNonEmptyString(role)) return { key: role }
+      const pair = (role ?? {}) as Record<string, unknown>
+      if (!isNonEmptyString(pair['key'])) {
+        throw new DomainError('역할은 문자열이거나 {key, name}이다', 400)
+      }
+      return isNonEmptyString(pair['name'])
+        ? { key: pair['key'], name: pair['name'] }
+        : { key: pair['key'] }
+    })
+
+    const created = await createParty(parsed)
     return reply.code(201).send({ ...created, state: 'Draft' })
   })
 

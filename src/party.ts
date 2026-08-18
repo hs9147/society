@@ -37,25 +37,47 @@ export const ALLOWED_TRANSITIONS: Record<PartyState, PartyState[]> = {
   Cancelled: [],
 }
 
+/**
+ * 역할 키의 형식 — **terra `ROLE_KEY_FORMAT`과 같은 값이다.**
+ *
+ * **복제인 줄 알고 둔다.** 어긋나면 `society.party.membership`이 전부 거부되고
+ * **society 쪽에서는 성공으로 보인다**(`X-1`과 같은 모양). 정본은 terra이고
+ * 여기서 넓히지 않는다 — `roleKey`는 지표의 **차원**이라 **카디널리티에 상한이
+ * 없으면 그 지표를 못 쓴다.**
+ */
+export const ROLE_KEY_FORMAT = /^[a-z0-9][a-z0-9_-]{0,31}$/
+
+/** 사람이 지은 이름은 여기 담긴다. 계약값(`roleKey`)과 **나란히** 간다(`V-2`) */
+export type RoleInput = { key: string; name?: string }
+
 export const createParty = async (
-  roleKeys: string[],
+  roles: RoleInput[],
 ): Promise<{ partyId: string; channelId: string }> =>
   transaction(async (client) => {
-    if (roleKeys.length === 0) throw new DomainError('역할이 최소 1개 필요하다', 400)
+    if (roles.length === 0) throw new DomainError('역할이 최소 1개 필요하다', 400)
     // 솔로 파티를 찾는 유일한 단서라 예약한다 — 다인 파티가 같은 이름을 쓰면
     // "이 사람의 솔로 파티"가 둘이 되어 부담 파티 기본값이 정해지지 않는다 (G-8)
-    if (roleKeys.includes(SOLO_ROLE_KEY)) {
+    if (roles.some((role) => role.key === SOLO_ROLE_KEY)) {
       throw new DomainError(`'${SOLO_ROLE_KEY}'는 예약된 역할 이름이다`, 400)
+    }
+    // **여기서 막지 않으면 terra가 조용히 버린다.** 사람이 읽을 이름은 name에 담는다
+    for (const role of roles) {
+      if (!ROLE_KEY_FORMAT.test(role.key)) {
+        throw new DomainError(
+          `역할 키는 ${ROLE_KEY_FORMAT.source} 형식이다 — 사람이 읽을 이름은 name에 담는다: ${role.key}`,
+          400,
+        )
+      }
     }
 
     const partyId = randomUUID()
     await client.query("insert into party (id, state) values ($1, 'Draft')", [partyId])
 
-    for (const roleKey of roleKeys) {
-      await client.query('insert into party_role (party_id, role_key) values ($1, $2)', [
-        partyId,
-        roleKey,
-      ])
+    for (const role of roles) {
+      await client.query(
+        'insert into party_role (party_id, role_key, display_name) values ($1, $2, $3)',
+        [partyId, role.key, role.name ?? null],
+      )
     }
 
     // 파티 생성 시 C1 채널이 자동 개설되고 파티와 1:1 대응한다 (개발 기획서 §3)
@@ -456,7 +478,8 @@ export type PartyView = {
   id: string
   state: PartyState
   channelId: string
-  roles: { roleKey: string; filledBy: string | null }[]
+  /** `roleKey`는 계약값(슬러그)이고 `displayName`이 사람이 지은 이름이다 (`V-2`) */
+  roles: { roleKey: string; displayName: string | null; filledBy: string | null }[]
 }
 
 export const getParty = async (partyId: string): Promise<PartyView> => {
@@ -467,8 +490,12 @@ export const getParty = async (partyId: string): Promise<PartyView> => {
   const party = rows[0]
   if (!party) throw new DomainError('파티가 없다', 404)
 
-  const roles = await pool.query<{ role_key: string; filled_by: string | null }>(
-    'select role_key, filled_by from party_role where party_id = $1 order by role_key',
+  const roles = await pool.query<{
+    role_key: string
+    display_name: string | null
+    filled_by: string | null
+  }>(
+    'select role_key, display_name, filled_by from party_role where party_id = $1 order by role_key',
     [partyId],
   )
 
@@ -476,7 +503,11 @@ export const getParty = async (partyId: string): Promise<PartyView> => {
     id: partyId,
     state: party.state,
     channelId: party.channel_id,
-    roles: roles.rows.map((row) => ({ roleKey: row.role_key, filledBy: row.filled_by })),
+    roles: roles.rows.map((row) => ({
+      roleKey: row.role_key,
+      displayName: row.display_name,
+      filledBy: row.filled_by,
+    })),
   }
 }
 

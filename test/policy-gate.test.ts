@@ -27,7 +27,7 @@ after(async () => {
 const createParty = async (): Promise<string> =>
   (
     (
-      await app.inject({ method: 'POST', url: '/parties', payload: { roles: ['도안'] } })
+      await app.inject({ method: 'POST', url: '/parties', payload: { roles: [{ key: 'design', name: '도안' }] } })
     ).json() as { partyId: string }
   ).partyId
 
@@ -99,7 +99,7 @@ test('규칙이 없는 전이는 판정 기록을 만들지 않는다', async ()
   })
   await app.inject({
     method: 'PUT',
-    url: `/parties/${partyId}/roles/도안`,
+    url: `/parties/${partyId}/roles/design`,
     headers: alice.auth,
     payload: { filledBy: alice.participantId },
   })

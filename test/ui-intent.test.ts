@@ -25,7 +25,7 @@ const createParty = async (): Promise<string> => {
   const response = await app.inject({
     method: 'POST',
     url: '/parties',
-    payload: { roles: ['도안'] },
+    payload: { roles: [{ key: 'design', name: '도안' }] },
   })
   return (response.json() as { partyId: string }).partyId
 }
@@ -86,7 +86,7 @@ test('전이 명령만으로 S-3의 전 과정을 구동할 수 있다', async (
   await follow('Recruiting')
   await app.inject({
     method: 'PUT',
-    url: `/parties/${partyId}/roles/도안`,
+    url: `/parties/${partyId}/roles/design`,
     headers: alice.auth,
     payload: { filledBy: alice.participantId },
   })
@@ -115,7 +115,7 @@ test('고위험 전이는 검증된 표현만 허용한다', async () => {
   await move(partyId, 'Recruiting')
   await app.inject({
     method: 'PUT',
-    url: `/parties/${partyId}/roles/도안`,
+    url: `/parties/${partyId}/roles/design`,
     headers: alice.auth,
     payload: { filledBy: alice.participantId },
   })

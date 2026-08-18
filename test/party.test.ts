@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
+import { pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
 import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
 
@@ -65,10 +66,10 @@ const confirm = async (partyId: string, actor: Actor): Promise<number> => {
 
 /** Draft에서 Contracting까지 — 여러 테스트가 공유하는 준비 과정 */
 const upToContracting = async (): Promise<{ partyId: string; channelId: string }> => {
-  const party = await createParty(['도안', '채색'])
+  const party = await createParty(['design', 'color'])
   assert.equal((await move(party.partyId, 'Recruiting')).statusCode, 200)
-  await fillRole(party.partyId, '도안', alice)
-  await fillRole(party.partyId, '채색', bob)
+  await fillRole(party.partyId, 'design', alice)
+  await fillRole(party.partyId, 'color', bob)
   assert.equal((await move(party.partyId, 'Contracting')).statusCode, 200)
   return party
 }
@@ -146,15 +147,15 @@ test('전이 증적이 무결하다 — 전이 1건마다 시스템 메시지 1�
 })
 
 test('허용되지 않은 전이는 거부된다', async () => {
-  const { partyId } = await createParty(['도안'])
+  const { partyId } = await createParty(['design'])
   const skipped = await move(partyId, 'Executing')
   assert.equal(skipped.statusCode, 409)
 })
 
 test('역할이 충원되지 않으면 Contracting으로 가지 못한다', async () => {
-  const { partyId } = await createParty(['도안', '채색'])
+  const { partyId } = await createParty(['design', 'color'])
   assert.equal((await move(partyId, 'Recruiting')).statusCode, 200)
-  await fillRole(partyId, '도안', alice)
+  await fillRole(partyId, 'design', alice)
 
   assert.equal((await move(partyId, 'Contracting')).statusCode, 409)
 })
@@ -191,10 +192,10 @@ test('증적 없이는 Completed로 가지 못한다', async () => {
 })
 
 test('Draft·Recruiting에서 Cancelled로 갈 수 있다', async () => {
-  const withdrawn = await createParty(['도안'])
+  const withdrawn = await createParty(['design'])
   assert.equal((await move(withdrawn.partyId, 'Cancelled')).statusCode, 200)
 
-  const expired = await createParty(['도안'])
+  const expired = await createParty(['design'])
   await move(expired.partyId, 'Recruiting')
   assert.equal((await move(expired.partyId, 'Cancelled')).statusCode, 200)
 
@@ -203,7 +204,7 @@ test('Draft·Recruiting에서 Cancelled로 갈 수 있다', async () => {
 })
 
 test('전이 증적은 append-only다', async () => {
-  const { partyId } = await createParty(['도안'])
+  const { partyId } = await createParty(['design'])
   await move(partyId, 'Recruiting')
 
   await assert.rejects(
@@ -214,4 +215,78 @@ test('전이 증적은 append-only다', async () => {
     pool.query('delete from transition_event where party_id = $1', [partyId]),
     /append-only/,
   )
+})
+
+test('역할 키는 terra 형식만 받는다 — 사람이 지은 이름은 나란히 간다', async () => {
+  // 종전에는 아무 문자열이나 받았고, 한글 키로 만든 파티는 membership이 terra에서
+  // ROLE_KEY_FORMAT으로 전부 거부됐다. society 쪽에서는 성공으로 보인다 (X-1과 같은 모양)
+  const rejected = await app.inject({
+    method: 'POST',
+    url: '/parties',
+    payload: { roles: ['도안'] },
+  })
+  assert.equal(rejected.statusCode, 400)
+  assert.match((rejected.json() as { error: string }).error, /역할 키는/)
+
+  for (const bad of ['Design', 'de sign', '-design', 'a'.repeat(33), '']) {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: bad, name: '도안' }] },
+    })
+    assert.equal(response.statusCode, 400, `'${bad}'가 통과했다`)
+  }
+
+  // 슬러그와 이름이 나란히 간다 (V-2 — 값을 지우지 않는다)
+  const created = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', name: '도안' }, 'color'] },
+    })
+  ).json() as { partyId: string }
+
+  const party = (
+    await app.inject({ method: 'GET', url: `/parties/${created.partyId}` })
+  ).json() as { roles: { roleKey: string; displayName: string | null }[] }
+  assert.deepEqual(party.roles, [
+    { roleKey: 'color', displayName: null, filledBy: null },
+    { roleKey: 'design', displayName: '도안', filledBy: null },
+  ])
+})
+
+test('membership 이벤트는 슬러그만 싣는다 — 사람이 지은 이름은 나가지 않는다', async () => {
+  // terra whitelist에 displayName 자리가 없다. 실으면 FIELD_NOT_ALLOWED로
+  // 거부되고 society 쪽에서는 성공으로 보인다
+  const created = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', name: '도안' }] },
+    })
+  ).json() as { partyId: string }
+
+  await app.inject({
+    method: 'POST',
+    url: `/parties/${created.partyId}/transitions`,
+    headers: alice.auth,
+    payload: { to: 'Recruiting' },
+  })
+  await app.inject({
+    method: 'PUT',
+    url: `/parties/${created.partyId}/roles/design`,
+    headers: alice.auth,
+    payload: { filledBy: alice.participantId },
+  })
+
+  const { rows } = await pool.query<{ data: Record<string, unknown> }>(
+    "select data from outbox where type = 'society.party.membership' and subject = $1",
+    [pid('party', created.partyId)],
+  )
+  assert.ok(rows.length > 0)
+  for (const row of rows) {
+    assert.equal(row.data['roleKey'], 'design')
+    assert.equal(row.data['displayName'], undefined, '사람이 지은 이름이 이벤트에 실렸다')
+    assert.ok(!JSON.stringify(row.data).includes('도안'), '사람이 지은 이름이 이벤트에 실렸다')
+  }
 })

@@ -143,7 +143,7 @@ record(
 )
 
 // ── ① 게이트웨이 경유 왕복 ────────────────────────────────────────────────
-const party = (await json('POST', '/parties', { payload: { roles: ['리허설'] } })).body
+const party = (await json('POST', '/parties', { payload: { roles: [{ key: 'rehearsal', name: '리허설' }] } })).body
 const channelId = party['channelId'] as string
 await json('POST', `/channels/${channelId}/members`, { token })
 
@@ -285,7 +285,7 @@ if (!config.terraEndpoint) {
   // 전이마다 조건이 붙는다 — 충원 없이 Contracting, 확인 없이 Executing으로 못 간다.
   // **확인은 Contracting에 들어간 뒤에만 받는다**(`confirm`이 상태를 본다).
   // 리허설이 여기까지 걸어 본 적이 없어서 이 조건들도 함께 처음 지난다
-  await json('PUT', `/parties/${partyId}/roles/리허설`, { token, payload: { filledBy: person } })
+  await json('PUT', `/parties/${partyId}/roles/rehearsal`, { token, payload: { filledBy: person } })
 
   const walk = ['Contracting', 'Executing', 'Delivered', 'Evaluating', 'Settling']
   let blocked: string | null = null
