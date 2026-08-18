@@ -266,6 +266,73 @@ if (consultIds.length === 0) {
   )
 }
 
+// ── ④ evaluation.completed → terra ───────────────────────────────────────
+//
+// **이 유형도 실상대에 닿은 적이 없다.** ②가 보낸 것은 `party.transition`과
+// `party.membership`이고, `evaluation.completed`는 `Evaluating → Settling`에만
+// 붙는다 — 리허설이 파티를 거기까지 걸어 본 적이 없었다.
+//
+// 종전에 이 유형이 **전부 거부되고 있었다**(참여자 ID를 싣고 집계 칸을
+// 빠뜨렸다). 고쳤지만 **고친 것을 terra에 대고 확인한 적은 없다.**
+//
+// `society.recruitment`는 여기서 확인할 수 없다 — **society가 발신하지 않는다**
+// (구현 순서 §5.2.2). terra `role.fill_time`이 그래서 서지 않는다.
+if (!config.terraEndpoint) {
+  record('④ evaluation.completed → terra', false, 'TERRA_ENDPOINT가 없다')
+} else {
+  const partyId = party['partyId'] as string
+
+  // 전이마다 조건이 붙는다 — 충원 없이 Contracting, 확인 없이 Executing으로 못 간다.
+  // **확인은 Contracting에 들어간 뒤에만 받는다**(`confirm`이 상태를 본다).
+  // 리허설이 여기까지 걸어 본 적이 없어서 이 조건들도 함께 처음 지난다
+  await json('PUT', `/parties/${partyId}/roles/리허설`, { token, payload: { filledBy: person } })
+
+  const walk = ['Contracting', 'Executing', 'Delivered', 'Evaluating', 'Settling']
+  let blocked: string | null = null
+  for (const to of walk) {
+    const moved = await json('POST', `/parties/${partyId}/transitions`, { token, payload: { to } })
+    if (moved.status !== 201 && moved.status !== 200 && moved.status !== 204) {
+      blocked = `${to}에서 막혔다 (${moved.status} ${String(moved.body['error'] ?? '')})`
+      break
+    }
+    if (to === 'Contracting') await json('POST', `/parties/${partyId}/confirmations`, { token })
+  }
+
+  if (blocked) {
+    record('④ evaluation.completed → terra', false, blocked)
+  } else {
+    await drainOutbox(config.terraEndpoint)
+    const { rows } = await pool.query<{ status: string; last_error: string | null }>(
+      "select status, last_error from outbox where type = 'society.evaluation.completed'",
+    )
+    const sent = rows.filter((row) => row.status === 'sent').length
+    record(
+      '④ evaluation.completed → terra',
+      sent > 0,
+      `sent=${sent}/${rows.length} ${rows.map((r) => r.last_error ?? '').join(' ')}`.trim(),
+    )
+  }
+}
+
+// ── ⑤ 거부된 것이 하나도 없다 ────────────────────────────────────────────
+//
+// **거부는 society 쪽에서 조용하다.** terra가 저장 전에 버리고 outbox 행만
+// `rejected`로 남는다 — 아무도 보지 않으면 그 유형의 지표가 빈 채로 흘러간다.
+// `X-1`(subject)과 `INFRA-9`(봉투의 `null`)가 둘 다 그렇게 났다.
+//
+// **유형별 통과와 별개로 한 줄을 둔다.** ①~④는 각자 자기 유형만 보므로,
+// 옆 유형이 거부되고 있어도 전부 통과로 읽힌다.
+const { rows: rejected } = await pool.query<{ type: string; last_error: string | null }>(
+  "select type, last_error from outbox where status = 'rejected'",
+)
+record(
+  '⑤ 거부된 이벤트가 없다',
+  rejected.length === 0,
+  rejected.length === 0
+    ? '없음'
+    : rejected.map((row) => `${row.type}=${row.last_error ?? '?'}`).join(' · '),
+)
+
 // ── 정리 ─────────────────────────────────────────────────────────────────
 process.stdout.write('\n')
 const failed = results.filter((result) => !result.ok)
