@@ -452,7 +452,7 @@ export type GrantResult = {
  *
  * **금액을 보지 않는다.** 결제는 chofam의 일이고 원장은 크레딧을 센다.
  *
- * **`idempotencyKey`는 선택이다**(`S⑪`). 보내면 같은 키의 재전송이 이미 선 lot을
+ * **`idempotencyKey`는 선택이다**(`S⑫`). 보내면 같은 키의 재전송이 이미 선 lot을
  * 그대로 돌려주고, 보내지 않으면 종전대로 새 lot이 선다 — **필수로 바꾸면 지금
  * 도는 호출자를 깨뜨린다.** chofam은 이미 `orderId`를 보내고 있다.
  */
