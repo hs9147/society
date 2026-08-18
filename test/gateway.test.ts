@@ -736,3 +736,53 @@ test("G-8 — 'solo'는 예약된 역할 이름이라 다인 파티가 쓸 수 �
   })
   assert.equal(rejected.statusCode, 400, '예약을 풀면 솔로 파티가 유일하지 않게 된다')
 })
+
+/**
+ * 카드를 못 읽으면 `agent_id`·`agent_version`이 `null`로 남는다. terra 규격에서
+ * 둘 다 nullable이 아니므로 그대로 내보내면 `FIELD_TYPE`으로 **영구 거부**되고,
+ * 발행은 1회뿐이라(`emitted_at`) **그 순간 지표가 조용히 사라진다.**
+ *
+ * `INFRA-9` 리허설에서 실제로 났다 — 카드를 내지 않는 상대에 자문하니 거부됐다.
+ */
+test('카드를 못 읽은 자문은 발행하지 않고 다음 주기로 미룬다', async () => {
+  mode = 'completed'
+  const party = (
+    await app.inject({ method: 'POST', url: '/parties', payload: { roles: ['도안'] } })
+  ).json() as { partyId: string; channelId: string }
+  await app.inject({
+    method: 'POST',
+    url: `/channels/${party.channelId}/members`,
+    headers: alice.auth,
+  })
+  const started = await consult(party.channelId, alice, {
+    ansName: 'ethos.chofam.ans',
+    utterance: '카드 없는 상대',
+  })
+  assert.equal(started.statusCode, 201)
+  const consultId = started.body['consultId'] as string
+
+  // 카드를 못 읽은 상태를 만든다
+  await pool.query('update consult set agent_id = null, agent_version = null where id = $1', [
+    consultId,
+  ])
+  const future = Date.now() + ADOPTION_WINDOW_MS + 1000
+
+  await judgeConsults(future)
+  const { rowCount: emitted } = await pool.query(
+    'select 1 from consult where id = $1 and emitted_at is not null',
+    [consultId],
+  )
+  assert.equal(emitted, 0, '카드를 못 읽었는데 발행됐다 — terra가 거부하고 지표는 사라진다')
+
+  // 카드가 돌아오면 다음 주기에 나간다 — 미룬 것이지 버린 것이 아니다
+  await pool.query(
+    "update consult set agent_id = 'ethos.chofam.ans', agent_version = '1.0.0' where id = $1",
+    [consultId],
+  )
+  await judgeConsults(future)
+  const { rowCount: later } = await pool.query(
+    'select 1 from consult where id = $1 and emitted_at is not null',
+    [consultId],
+  )
+  assert.equal(later, 1, '카드가 돌아왔는데도 나가지 않았다')
+})

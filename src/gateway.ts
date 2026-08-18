@@ -371,7 +371,10 @@ const readCard = async (endpoint: string): Promise<Card> => {
     })
     .catch(() => ({ id: null, version: null }))
 
-  cards.set(endpoint, card)
+  // **못 읽은 것을 캐시하지 않는다.** 카드가 잠깐 안 열렸다고 그 값을 기억하면
+  // 프로세스가 살아 있는 내내 `agentId`·`agentVersion`이 `null`로 남고, 그 자문의
+  // 지표는 terra 규격상 절대 통과하지 못한다(둘 다 nullable이 아니다).
+  if (card.id !== null || card.version !== null) cards.set(endpoint, card)
   return card
 }
 
@@ -675,6 +678,12 @@ export const judgeConsults = async (now = Date.now()): Promise<number> => {
 
     // 창이 아직 안 닫혔으면 다음 주기로 미룬다 — 미경과 봉투는 내보내지 않는다
     if (isJudged && now - consultedAt < ADOPTION_WINDOW_MS) continue
+
+    // **카드를 못 읽었으면 내보내지 않는다.** terra 규격에서 `agentId`·`agentVersion`은
+    // nullable이 아니라 `null`로 나가면 `FIELD_TYPE`으로 **영구 거부**된다. 그런데
+    // 발행은 1회뿐이라(`emitted_at`) 그 순간 지표가 조용히 사라진다 — 카드가 잠깐
+    // 안 열렸다는 이유로. **미루면 다음 주기에 카드를 다시 읽고 나간다.**
+    if (row.agent_id === null || row.agent_version === null) continue
 
     let adopted: boolean | null = null
     if (isJudged) {

@@ -1133,3 +1133,59 @@ society는 *"1000팸 이상이면 초팸"*이라는 **문턱**을 권했으나 �
 | **확인은 하나** | 두 해시가 같은 행에 있고 `contract_ref`는 추가 전용이다 — **확인 뒤에 견적서를 갈아끼울 수 없다**. 바꾸려면 새 계약이고 확인도 새로 받는다 |
 
 > **society가 못 하는 것:** `unit_price`가 견적서의 결론과 맞는지 **대조할 수 없다.** 문서를 읽지 않기 때문이다 — **둘 다 있게 하고 확인 시점의 세트를 해시로 못박는 것까지가 society 몫**이고, 값이 맞는지는 확인하는 사람이 본다.
+
+---
+
+## `INFRA-9` — `agent.consult`가 terra에 닿은 적이 없었다 (2026-08-18)
+
+> **총괄 §9.14가 *"부분 완료"*로 남긴 자리다.** 그때 `party.transition`·`membership`·`recruitment` 셋은 terra에 도착했고 **`agent.consult`만 확인하지 못했다** — 그 유형만 `judgeConsults`가 `W+72h` 창 뒤에 발행하므로 리허설이 자문 직후 drain하면 언제나 보낼 것이 없었다.
+
+**리허설에 ③을 붙여 실제로 돌렸더니 두 군데서 막혔다. 둘 다 이 저장소 결함이다.**
+
+### 1. `SUBJECT_RULE` — `"subject": null`을 보내고 있었다
+
+`buildEnvelope`가 `subject: row.subject`로 **언제나 키를 실었다.** `JSON.stringify`는 `null`을 그대로 싣고 `undefined`만 지운다.
+
+terra의 판정은 **키의 존재**다.
+
+```ts
+const hasSubject = env['subject'] !== undefined
+if (spec.subject === 'forbidden' && hasSubject) → SUBJECT_RULE
+```
+
+**`agent.consult`는 `forbidden`이므로 전부 거부된다.** CloudEvents도 선택 속성이 실려 있으면 `null`이 아니어야 한다고 못박는다 — **없는 것과 `null`은 다르다.**
+
+> **종전 시험이 이것을 잡지 못한 이유** — `X-1` 시험이 확인한 것은 **outbox 열**이 `null`이라는 것이었다. 열은 맞았고 **나가는 봉투**가 틀렸다. 통과하던 셋은 전부 subject를 *싣는* 유형이라 반대편이 드러날 일이 없었다.
+
+**고침:** 열이 비었으면 키를 넣지 않는다. `Envelope.subject`도 `string | null` → `string?`.
+
+### 2. `FIELD_TYPE` — 카드를 못 읽으면 `null`이 나간다
+
+`agentId`·`agentVersion`은 상대의 `/.well-known/agent-card.json`에서 읽는다. `readCard`는 실패하면 조용히 `{id: null, version: null}`로 떨어지고 **그 결과를 캐시했다** — 프로세스가 사는 내내 `null`이 남는다.
+
+terra 규격에서 둘 다 nullable이 아니므로 `null`은 `FIELD_TYPE`으로 **영구 거부**된다. 그런데 **발행은 1회뿐이다**(`emitted_at`) — 카드가 잠깐 안 열렸다는 이유로 **그 자문의 지표가 조용히 사라진다.**
+
+**고침 둘:**
+
+| | |
+|---|---|
+| `readCard` | **못 읽은 것을 캐시하지 않는다** |
+| `judgeConsults` | `agent_id`·`agent_version`이 `null`이면 **발행하지 않고 미룬다.** 창 미경과와 같은 처리다 — 버리는 것이 아니라 다음 주기에 다시 본다 |
+
+### 3. 리허설 ③ — 72시간을 기다리지 않는다
+
+**시계를 앞당기지 않았다.** `judgeConsults(now)`에 미래를 넘기면 **DB의 다른 자문까지** 함께 앞당겨 판정되고, C1의 `adopted`가 **아직 지나지 않은 창**을 두고 계산된다.
+
+**리허설이 만든 자문 행만 뒤로 미룬다** — *"73시간 전에 일어난 자문"*이 되고 판정은 실제 시각으로 돈다.
+
+### 실측
+
+```
+통과  ① mentor.chofam.ans Task 왕복 — state=completed
+통과  ② Outbox → terra — sent=3 rejected=0 deferred=0
+통과  ③ agent.consult → terra — judged=1 sent=1 rejected=0 deferred=0
+```
+
+terra `observation`에 `society.agent.consult` 1건이 섰다. **시험 132건 통과**(새로 둘).
+
+> **상대는 스텁이다.** 카드와 A2A 응답만 내는 최소 서버로 자문을 성립시켰다 — **확인한 것은 society→terra 경로이지 mentor의 A2A 표면이 아니다.** 그쪽은 `PUBLIC_ORIGIN`·`A2A_SERVICE_TOKENS` 배선이 여전히 남는다.

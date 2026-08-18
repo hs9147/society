@@ -5,6 +5,10 @@
  *   ② Outbox → terra Ingest 저장 1건
  *   ③ 전 과정이 재현 가능한 스크립트로 남는다  ← 이 파일
  *
+ * `INFRA-9`가 부분 완료로 남으면서 항목이 하나 늘었다 — **`society.agent.consult`가
+ * terra에 닿는 것**(아래 ③). 그 유형만 72시간 창 뒤에 발행되어 리허설이 늘
+ * 놓쳤다.
+ *
  * **임시 자격을 커밋하지 않는다**(IR-R3). 발급자 키쌍을 실행할 때마다 새로
  * 만들고 끝나면 버린다 — 이 파일에는 생성 절차만 있다.
  *
@@ -18,6 +22,7 @@ import { readFileSync } from 'node:fs'
 import { type Server, createServer } from 'node:http'
 import { config } from '../config.js'
 import { pool } from '../db.js'
+import { judgeConsults } from '../gateway.js'
 import { migrate } from '../migrate.js'
 import { drainOutbox } from '../outbox.js'
 import { buildServer } from '../server.js'
@@ -164,6 +169,10 @@ const CONSULT_SHAPES: Record<string, { skill?: string; input?: Record<string, un
   },
 }
 
+// ③에서 이 자문들만 골라 판정한다. **`judgeConsults`는 DB의 모든 미발행 자문을
+// 훑으므로**, 이 목록이 없으면 리허설이 남의 자문까지 앞당겨 판정하게 된다
+const consultIds: string[] = []
+
 for (const ansName of agents) {
   const shape = CONSULT_SHAPES[ansName] ?? {}
   const consult = await json('POST', `/channels/${channelId}/consults`, {
@@ -171,6 +180,7 @@ for (const ansName of agents) {
     payload: { ansName, utterance: '리허설 왕복입니다', ...shape },
   })
   const state = consult.body['state']
+  if (typeof consult.body['consultId'] === 'string') consultIds.push(consult.body['consultId'])
   record(
     `① ${ansName} Task 왕복`,
     consult.status === 201 && (state === 'completed' || state === 'input-required'),
@@ -220,6 +230,39 @@ if (!config.terraEndpoint) {
     '② Outbox → terra',
     drained.sent > 0,
     `sent=${drained.sent} rejected=${drained.rejected} deferred=${drained.deferred}`,
+  )
+}
+
+// ── ③ agent.consult 판정 → Outbox → terra ────────────────────────────────
+//
+// **`INFRA-9`가 부분 완료로 남은 자리다**(총괄 §9.14). ②는 `party.transition`을
+// 보내 경로를 확인했지만 **`society.agent.consult`는 한 번도 terra에 닿은 적이
+// 없다** — 이 유형만 `judgeConsults`가 `W+72h` 창이 닫힌 뒤 outbox에 올리므로,
+// 리허설이 자문 직후 drain하면 언제나 보낼 것이 없다.
+//
+// **시계를 앞당기지 않는다.** `judgeConsults(now)`에 미래를 넘기면 DB의 다른
+// 자문까지 함께 앞당겨 판정되고, C1의 `adopted`가 **아직 지나지 않은 창**을 두고
+// 계산된다. 대신 **이 리허설이 만든 자문 행만 뒤로 미룬다** — "73시간 전에
+// 일어난 자문"이 되고, 판정은 실제 시각으로 돈다.
+//
+// 이 유형은 terra 규격에서 `subject: forbidden`이라 파티를 실으면 전부 거부된다
+// (`X-1`). **`sent`가 오르는 것이 그 계약까지 맞았다는 뜻이다.**
+if (consultIds.length === 0) {
+  record('③ agent.consult → terra', false, '판정할 자문이 없다 (AGENT_ENDPOINTS가 비었거나 ①이 실패)')
+} else if (!config.terraEndpoint) {
+  record('③ agent.consult → terra', false, 'TERRA_ENDPOINT가 없다')
+} else {
+  await pool.query(
+    `update consult set created_at = now() - interval '73 hours'
+      where id = any($1::uuid[]) and emitted_at is null`,
+    [consultIds],
+  )
+  const judged = await judgeConsults()
+  const drained = await drainOutbox(config.terraEndpoint)
+  record(
+    '③ agent.consult → terra',
+    judged > 0 && drained.sent > 0 && drained.rejected === 0,
+    `judged=${judged} sent=${drained.sent} rejected=${drained.rejected} deferred=${drained.deferred}`,
   )
 }
 
