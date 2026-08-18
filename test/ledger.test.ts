@@ -97,7 +97,7 @@ test('발행 통지는 수량만 받고 12개월 만료를 붙인다 (S-4)', asy
   assert.ok(!Object.keys(rows[0] as object).some((key) => /krw|amount_krw|price/.test(key)))
 })
 
-test('같은 멱등 키의 재전송은 lot을 하나 더 만들지 않는다 (S⑪)', async () => {
+test('같은 멱등 키의 재전송은 lot을 하나 더 만들지 않는다 (S⑫)', async () => {
   const key = `order-${randomUUID()}`
   const first = await post('/ledger/purchase', {
     issuer: issuerUrl,
@@ -132,7 +132,7 @@ test('같은 멱등 키의 재전송은 lot을 하나 더 만들지 않는다 (S
   assert.equal(second.body['replayed'], true)
 })
 
-test('멱등 키를 보내지 않으면 종전대로 lot이 둘 선다 (S⑪ 회귀)', async () => {
+test('멱등 키를 보내지 않으면 종전대로 lot이 둘 선다 (S⑫ 회귀)', async () => {
   const before = await pool.query<{ count: string }>('select count(*) from credit_lot')
   await post('/ledger/purchase', { issuer: issuerUrl, subject: aliceSubject, credits: 3 })
   await post('/ledger/purchase', { issuer: issuerUrl, subject: aliceSubject, credits: 3 })
