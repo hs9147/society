@@ -497,7 +497,12 @@ export type PartyView = {
   id: string
   state: PartyState
   channelId: string
-  roles: { roleKey: string; filledBy: string | null }[]
+  /**
+   * `roleKey`는 계약값(terra 형식 슬러그)이고 `label`이 화면에 나갈 이름이다.
+   * **라벨이 없으면 키를 그대로 담으므로 `null`이 아니다** — 응답에 나가는 값을
+   * 타입이 모르면 읽는 쪽이 캐스팅해야 한다
+   */
+  roles: { roleKey: string; label: string; filledBy: string | null }[]
 }
 
 export const getParty = async (partyId: string): Promise<PartyView> => {

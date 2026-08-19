@@ -24,7 +24,7 @@
     </p>
 
     <section>
-      <input id="roles" value="도안,채색" size="30" />
+      <input id="roles" value="design=도안,color=채색" size="30" />
       <button onclick="createParty()">파티 생성</button>
       <div>파티 <span id="partyId">—</span> · 채널 <span id="channelId">—</span></div>
       <div>상태 <span class="state" id="state">—</span></div>
@@ -70,6 +70,7 @@
 
       async function createParty() {
         const roles = document.getElementById('roles').value.split(',').map((r) => r.trim()).filter(Boolean)
+          .map((r) => { const [key, label] = r.split('='); return label ? { key, label } : key })
         const created = await call('POST', '/parties', { roles })
         if (!created?.partyId) return
         partyId = created.partyId
@@ -85,7 +86,7 @@
         document.getElementById('state').textContent = party.state
 
         document.getElementById('roleList').innerHTML = party.roles
-          .map((role) => `${role.roleKey}: ${role.filledBy ?? '<input id="fill-' + role.roleKey + '" placeholder="참여자"><button onclick="fill(\'' + role.roleKey + '\')">충원</button>'}`)
+          .map((role) => `${role.label} (${role.roleKey}): ${role.filledBy ?? '<input id="fill-' + role.roleKey + '" placeholder="참여자"><button onclick="fill(\'' + role.roleKey + '\')">충원</button>'}`)
           .join('<br>')
 
         const intents = await call('GET', `/parties/${partyId}/ui-intents`)
