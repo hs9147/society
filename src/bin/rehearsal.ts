@@ -143,7 +143,9 @@ record(
 )
 
 // ── ① 게이트웨이 경유 왕복 ────────────────────────────────────────────────
-const party = (await json('POST', '/parties', { payload: { roles: [{ key: 'rehearsal', name: '리허설' }] } })).body
+const party = (
+  await json('POST', '/parties', { payload: { roles: [{ key: 'rehearsal', label: '리허설' }] } })
+).body
 const channelId = party['channelId'] as string
 await json('POST', `/channels/${channelId}/members`, { token })
 

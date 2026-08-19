@@ -70,7 +70,7 @@
 
       async function createParty() {
         const roles = document.getElementById('roles').value.split(',').map((r) => r.trim()).filter(Boolean)
-          .map((r) => { const [key, name] = r.split('='); return name ? { key, name } : key })
+          .map((r) => { const [key, label] = r.split('='); return label ? { key, label } : key })
         const created = await call('POST', '/parties', { roles })
         if (!created?.partyId) return
         partyId = created.partyId
@@ -86,7 +86,7 @@
         document.getElementById('state').textContent = party.state
 
         document.getElementById('roleList').innerHTML = party.roles
-          .map((role) => `${role.displayName ?? role.roleKey} (${role.roleKey}): ${role.filledBy ?? '<input id="fill-' + role.roleKey + '" placeholder="참여자"><button onclick="fill(\'' + role.roleKey + '\')">충원</button>'}`)
+          .map((role) => `${role.label} (${role.roleKey}): ${role.filledBy ?? '<input id="fill-' + role.roleKey + '" placeholder="참여자"><button onclick="fill(\'' + role.roleKey + '\')">충원</button>'}`)
           .join('<br>')
 
         const intents = await call('GET', `/parties/${partyId}/ui-intents`)

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
-import { pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
 import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
 
@@ -66,10 +65,10 @@ const confirm = async (partyId: string, actor: Actor): Promise<number> => {
 
 /** Draft에서 Contracting까지 — 여러 테스트가 공유하는 준비 과정 */
 const upToContracting = async (): Promise<{ partyId: string; channelId: string }> => {
-  const party = await createParty(['design', 'color'])
+  const party = await createParty(['design', 'coloring'])
   assert.equal((await move(party.partyId, 'Recruiting')).statusCode, 200)
   await fillRole(party.partyId, 'design', alice)
-  await fillRole(party.partyId, 'color', bob)
+  await fillRole(party.partyId, 'coloring', bob)
   assert.equal((await move(party.partyId, 'Contracting')).statusCode, 200)
   return party
 }
@@ -153,7 +152,7 @@ test('허용되지 않은 전이는 거부된다', async () => {
 })
 
 test('역할이 충원되지 않으면 Contracting으로 가지 못한다', async () => {
-  const { partyId } = await createParty(['design', 'color'])
+  const { partyId } = await createParty(['design', 'coloring'])
   assert.equal((await move(partyId, 'Recruiting')).statusCode, 200)
   await fillRole(partyId, 'design', alice)
 
@@ -217,76 +216,60 @@ test('전이 증적은 append-only다', async () => {
   )
 })
 
-test('역할 키는 terra 형식만 받는다 — 사람이 지은 이름은 나란히 간다', async () => {
-  // 종전에는 아무 문자열이나 받았고, 한글 키로 만든 파티는 membership이 terra에서
-  // ROLE_KEY_FORMAT으로 전부 거부됐다. society 쪽에서는 성공으로 보인다 (X-1과 같은 모양)
-  const rejected = await app.inject({
-    method: 'POST',
-    url: '/parties',
-    payload: { roles: ['도안'] },
-  })
-  assert.equal(rejected.statusCode, 400)
-  assert.match((rejected.json() as { error: string }).error, /역할 키는/)
-
-  for (const bad of ['Design', 'de sign', '-design', 'a'.repeat(33), '']) {
-    const response = await app.inject({
+/**
+ * `roleKey` 슬러그 제한 (IR-7 §26.3).
+ *
+ * terra가 `/^[a-z0-9][a-z0-9_-]{0,31}$/`를 요구한다. 한글 역할명으로 만든 파티는
+ * `society.party.membership`이 `ROLE_KEY_FORMAT`으로 통째로 거부되는데
+ * **society 쪽에서는 성공으로 보였다.**
+ */
+test('terra 형식을 벗어난 역할 키는 파티가 만들어지지 않는다', async () => {
+  for (const bad of ['리허설', 'Design', 'design lead', '-lead', 'a'.repeat(33)]) {
+    const created = await app.inject({
       method: 'POST',
       url: '/parties',
-      payload: { roles: [{ key: bad, name: '도안' }] },
+      payload: { roles: [bad] },
     })
-    assert.equal(response.statusCode, 400, `'${bad}'가 통과했다`)
+    assert.equal(created.statusCode, 400, `'${bad}'가 통과했다`)
   }
-
-  // 슬러그와 이름이 나란히 간다 (V-2 — 값을 지우지 않는다)
-  const created = (
-    await app.inject({
-      method: 'POST',
-      url: '/parties',
-      payload: { roles: [{ key: 'design', name: '도안' }, 'color'] },
-    })
-  ).json() as { partyId: string }
-
-  const party = (
-    await app.inject({ method: 'GET', url: `/parties/${created.partyId}` })
-  ).json() as { roles: { roleKey: string; displayName: string | null }[] }
-  assert.deepEqual(party.roles, [
-    { roleKey: 'color', displayName: null, filledBy: null },
-    { roleKey: 'design', displayName: '도안', filledBy: null },
-  ])
 })
 
-test('membership 이벤트는 슬러그만 싣는다 — 사람이 지은 이름은 나가지 않는다', async () => {
-  // terra whitelist에 displayName 자리가 없다. 실으면 FIELD_NOT_ALLOWED로
-  // 거부되고 society 쪽에서는 성공으로 보인다
-  const created = (
-    await app.inject({
-      method: 'POST',
-      url: '/parties',
-      payload: { roles: [{ key: 'design', name: '도안' }] },
-    })
-  ).json() as { partyId: string }
-
-  await app.inject({
+test('키는 슬러그로, 사람이 읽을 이름은 라벨로 간다', async () => {
+  const created = await app.inject({
     method: 'POST',
-    url: `/parties/${created.partyId}/transitions`,
-    headers: alice.auth,
-    payload: { to: 'Recruiting' },
+    url: '/parties',
+    payload: { roles: [{ key: 'design', label: '도안' }, 'planning'] },
   })
-  await app.inject({
+  assert.equal(created.statusCode, 201)
+  const { partyId } = created.json<{ partyId: string }>()
+
+  const party = (await app.inject({ method: 'GET', url: `/parties/${partyId}` })).json<{
+    roles: { roleKey: string; label: string }[]
+  }>()
+
+  const design = party.roles.find((role) => role.roleKey === 'design')
+  assert.equal(design?.label, '도안')
+
+  // 라벨이 없으면 키를 그대로 보인다 — 화면이 빈칸을 만나지 않는다
+  const planning = party.roles.find((role) => role.roleKey === 'planning')
+  assert.equal(planning?.label, 'planning')
+})
+
+// 이 문으로는 역할이 생기지 않는다(`fillRole`은 `update`다). 형식을 보는 것은
+// `404 역할이 없다`가 아니라 형식 오류라고 말하기 위해서다
+test('충원 경로도 형식을 본다 — 404가 아니라 400이다', async () => {
+  const created = await app.inject({
+    method: 'POST',
+    url: '/parties',
+    payload: { roles: ['design'] },
+  })
+  const { partyId } = created.json<{ partyId: string }>()
+
+  const filled = await app.inject({
     method: 'PUT',
-    url: `/parties/${created.partyId}/roles/design`,
+    url: `/parties/${partyId}/roles/${encodeURIComponent('도안')}`,
     headers: alice.auth,
     payload: { filledBy: alice.participantId },
   })
-
-  const { rows } = await pool.query<{ data: Record<string, unknown> }>(
-    "select data from outbox where type = 'society.party.membership' and subject = $1",
-    [pid('party', created.partyId)],
-  )
-  assert.ok(rows.length > 0)
-  for (const row of rows) {
-    assert.equal(row.data['roleKey'], 'design')
-    assert.equal(row.data['displayName'], undefined, '사람이 지은 이름이 이벤트에 실렸다')
-    assert.ok(!JSON.stringify(row.data).includes('도안'), '사람이 지은 이름이 이벤트에 실렸다')
-  }
+  assert.equal(filled.statusCode, 400)
 })

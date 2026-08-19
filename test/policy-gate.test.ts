@@ -27,7 +27,7 @@ after(async () => {
 const createParty = async (): Promise<string> =>
   (
     (
-      await app.inject({ method: 'POST', url: '/parties', payload: { roles: [{ key: 'design', name: '도안' }] } })
+      await app.inject({ method: 'POST', url: '/parties', payload: { roles: [{ key: 'design', label: '도안' }] } })
     ).json() as { partyId: string }
   ).partyId
 

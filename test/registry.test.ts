@@ -30,10 +30,8 @@ const lead = (): Actor => members[0] as Actor
 
 /** 지정한 인원으로 파티를 만들고 원하는 상태까지 몬다 */
 const partyWith = async (count: number, upTo: 'Contracting' | 'Evaluating'): Promise<string> => {
-  const roles = Array.from({ length: count }, (_, index) => ({
-    key: `role${index}`,
-    name: `역할${index}`,
-  }))
+  // 키는 슬러그다(terra `ROLE_KEY_PATTERN`). 사람이 읽을 이름은 라벨이 든다
+  const roles = Array.from({ length: count }, (_, index) => `role-${index}`)
   const partyId = (
     (await app.inject({ method: 'POST', url: '/parties', payload: { roles } })).json() as {
       partyId: string
@@ -54,7 +52,7 @@ const partyWith = async (count: number, upTo: 'Contracting' | 'Evaluating'): Pro
   for (const [index, role] of roles.entries()) {
     await app.inject({
       method: 'PUT',
-      url: `/parties/${partyId}/roles/${role.key}`,
+      url: `/parties/${partyId}/roles/${role}`,
       headers: lead().auth,
       payload: { filledBy: (members[index] as Actor).participantId },
     })

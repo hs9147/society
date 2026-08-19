@@ -19,7 +19,7 @@ import {
 import {
   type Evidence,
   type PartyState,
-  type RoleInput,
+  assertRoleKey,
   confirm,
   createParty,
   fillRole,
@@ -154,32 +154,15 @@ export const buildServer = (): FastifyInstance => {
     return reply.send(await listMessages(channelId, after ? Number(after) : 0))
   })
 
-  /**
-   * **역할 키는 terra 형식의 슬러그다**(`ROLE_KEY_FORMAT`) — 아무 문자열이나
-   * 받으면 `membership`이 전부 거부되고 society 쪽에서는 성공으로 보인다.
-   *
-   * 사람이 지은 이름은 `name`에 담는다. **계약값과 나란히 간다**(`V-2`) —
-   * 문자열만 주면 이름 없는 역할이고, 그 형태가 종전 호출과 같다.
-   */
   app.post('/parties', async (request, reply) => {
     const body = (request.body ?? {}) as Record<string, unknown>
     const roles = body['roles']
-    if (!Array.isArray(roles) || roles.length === 0) {
-      throw new DomainError('roles는 역할 배열이다', 400)
+    // 형식은 `createParty`가 본다 — 키와 라벨을 함께 받으므로 판정이 그쪽에 있다.
+    // 여기서 또 보면 두 곳이 같은 규칙을 말하게 되고 반드시 어긋난다
+    if (!Array.isArray(roles)) {
+      throw new DomainError("roles는 배열이다 — 항목은 역할 키 또는 { key, label }", 400)
     }
-
-    const parsed = roles.map((role): RoleInput => {
-      if (isNonEmptyString(role)) return { key: role }
-      const pair = (role ?? {}) as Record<string, unknown>
-      if (!isNonEmptyString(pair['key'])) {
-        throw new DomainError('역할은 문자열이거나 {key, name}이다', 400)
-      }
-      return isNonEmptyString(pair['name'])
-        ? { key: pair['key'], name: pair['name'] }
-        : { key: pair['key'] }
-    })
-
-    const created = await createParty(parsed)
+    const created = await createParty(roles)
     return reply.code(201).send({ ...created, state: 'Draft' })
   })
 
@@ -194,6 +177,10 @@ export const buildServer = (): FastifyInstance => {
     if (!isNonEmptyString(body['filledBy'])) throw new DomainError('filledBy가 없다', 400)
     await actorOf(request)
 
+    // 이 문으로는 역할이 생기지 않는다(`fillRole`은 `update`다) — 형식을 보는 것은
+    // 새 키를 막기 위해서가 아니라 **`404 역할이 없다`가 아니라 형식 오류라고
+    // 말하기 위해서다.** 슬러그가 아닌 키는 애초에 존재할 수 없다
+    assertRoleKey(roleKey)
     await fillRole(partyId, roleKey, body['filledBy'])
     return reply.code(204).send()
   })
