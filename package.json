@@ -14,10 +14,12 @@
     "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
     "test": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 test/*.test.ts",
     "test:pure": "node --import tsx --test test/pure.test.ts",
-    "rehearsal": "node --env-file-if-exists=.env dist/bin/rehearsal.js"
+    "rehearsal": "node --env-file-if-exists=.env dist/bin/rehearsal.js",
+    "kms-wrap": "node --env-file-if-exists=.env --import tsx src/bin/kms-wrap.ts"
   },
   "dependencies": {
     "fastify": "^5.11.2",
+    "google-auth-library": "^9.15.1",
     "pg": "^8.22.0"
   },
   "devDependencies": {

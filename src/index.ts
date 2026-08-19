@@ -1,9 +1,21 @@
-import { config } from './config.js'
+import { config, setPepper } from './config.js'
 import { pool } from './db.js'
+import { unwrapPepper } from './kms.js'
 import { migrate } from './migrate.js'
 import { judgeConsults } from './gateway.js'
 import { startOutboxWorker } from './outbox.js'
 import { buildServer } from './server.js'
+
+// `K-4` — `PEPPER`를 KMS가 감싼 판으로 받는다. 둘 중 하나만 채워지면 설정 실수다:
+// 감싼 값만 두고 키 이름을 빠뜨리면 조용히 옛 경로로 떨어져 **감쌌다고 믿는데
+// 아닌 상태**가 된다. 둘 다 없으면 종전대로 `PEPPER`를 읽는다
+const kmsKeyName = process.env['KMS_KEY_NAME']
+const wrappedPepper = process.env['PEPPER_WRAPPED']
+if (kmsKeyName && wrappedPepper) {
+  setPepper(await unwrapPepper({ keyName: kmsKeyName, wrappedKey: wrappedPepper }))
+} else if (kmsKeyName || wrappedPepper) {
+  throw new Error('KMS_KEY_NAME과 PEPPER_WRAPPED는 함께 설정한다')
+}
 
 await migrate()
 
