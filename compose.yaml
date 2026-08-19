@@ -30,7 +30,12 @@ services:
       PORT: '3000'
       # config.ts의 required()가 요구하는 값들 — 없으면 첫 요청에서 죽는다(부팅 자체는 통과).
       # .env.example과 같은 이름으로 맞춘다.
-      PEPPER: ${PEPPER:?PEPPER가 필요하다}
+      # K-4: KMS_KEY_NAME+PEPPER_WRAPPED가 함께 있으면 index.ts가 기동 때 KMS에서 풀어
+      # setPepper()로 넣는다. 감싼 쌍이 확인되어 이 .env에서는 평문 PEPPER를 뺐다
+      # (docs/key-custody.md §K-4) — 아래 PEPPER는 예전 .env와의 호환을 위해 선택값으로만 남긴다.
+      KMS_KEY_NAME: ${KMS_KEY_NAME:?KMS_KEY_NAME이 필요하다}
+      PEPPER_WRAPPED: ${PEPPER_WRAPPED:?PEPPER_WRAPPED가 필요하다}
+      PEPPER: ${PEPPER:-}
       OIDC_ISSUER: ${OIDC_ISSUER:?OIDC_ISSUER가 필요하다}
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-society}
       # 아래는 선택값 — 없으면 해당 경로만 닫힌다(config.ts 주석대로)
