@@ -13,10 +13,11 @@ pnpm build && pnpm test     # 테스트는 실제 PostgreSQL에 연결한다
 pnpm dev
 ```
 
-자체 서버는 compose로 띄운다.
+자체 서버는 compose로 띄운다. **절차는 [배포 문서](docs/deployment.md)에 있다** — 어떤 값이 비면 무엇이 깨지는지까지 거기 적혀 있다.
 
 ```bash
-POSTGRES_PASSWORD=... docker compose up -d
+cp .env.example .env    # 채운다. KMS_KEY_NAME·PEPPER_WRAPPED가 필수다 (K-4)
+docker compose up -d --build
 ```
 
 `api`는 포트를 열지 않는다 — 단일 호스트 내부 통신이며 외부 노출은 slime Hub 배치와 함께 결정된다([업무지시서](docs/work-order.md) S-1).
