@@ -18,6 +18,15 @@ const parseEndpoints = (raw: string | undefined): Record<string, string> => {
  * 죽어서, DB와 무관한 순수 로직(가명 규약·UUID v7·상태 전이표)까지 인프라
  * 없이는 검증할 수 없다. 병목 저장소의 피드백 루프를 느리게 만드는 원인이었다.
  */
+/**
+ * 기동이 KMS에서 푼 `pepper`. `pid()`를 동기로 남기기 위해 값으로 들고 있는다(`K-4`).
+ */
+let unwrapped: string | undefined
+
+export const setPepper = (value: string): void => {
+  unwrapped = value
+}
+
 export const config = {
   // 단일 호스트 내부 통신 — 리버스 프록시·공개 TLS 없이 호스트 내부 주소를 쓴다
   get host(): string {
@@ -32,8 +41,11 @@ export const config = {
 
   // 가명 pepper. 순환하지 않으며 society만 보유한다 — 유출이 곧 전체 이력의
   // 재식별이므로 mentor PRIVATE_DATA_KEY와 동급으로 관리한다 (결정서 §3.3)
+  //
+  // `K-4` 뒤로는 기동이 KMS에서 풀어 `setPepper`로 넣어 준다. 그 값이 없으면
+  // 종전대로 환경변수를 읽는다 — **개발과 시험은 KMS를 요구하지 않는다.**
   get pepper(): string {
-    return required('PEPPER')
+    return unwrapped ?? required('PEPPER')
   },
 
   // terra가 아직 없으면 비워 둔다 — 이벤트는 Outbox에 쌓여 있다가 나중에 나간다
