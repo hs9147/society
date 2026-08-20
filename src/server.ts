@@ -3,7 +3,7 @@ import path from 'node:path'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { config } from './config.js'
 import { ping } from './db.js'
-import { getParticipant, listAgents, register } from './directory.js'
+import { getParticipant, listAgents, listPrices, register, registerPrice } from './directory.js'
 import { linkIdentity, requireOperator, resolveActor } from './auth.js'
 import { DomainError } from './errors.js'
 import { continueConsult, listExchanges, startConsult } from './gateway.js'
@@ -264,6 +264,30 @@ export const buildServer = (): FastifyInstance => {
   // endpoint는 저장된 값이 아니라 고정 목록에서 해석한 결과다 (결정서 §9.4-4)
   app.get('/agents', async (_request, reply) => reply.send(await listAgents()))
 
+  /**
+   * `(에이전트, mode)` 가격 등재 (`IR-9` ①) — **운영자 전용이다.**
+   *
+   * 명부에 넣는 것이 관리 행위인 것과 같은 자리다(`S-6`). 에이전트가 자기
+   * 가격을 스스로 올리면 **자기 청구서를 자기가 쓰는 것**이 된다.
+   */
+  app.put('/agents/:agentRef/prices/:mode', async (request, reply) => {
+    // **발급자 `subject`를 적는다.** `requireOperator`가 *"Directory 연결을
+    // 요구하지 않는다"*이므로 `resolveActor`로 참여자를 풀면 **연결이 없는
+    // 운영자가 403을 받는다** — 최초 참여자를 넣는 자리와 같은 사정이다
+    const operator = await requireOperator(tokenOf(request))
+    const { agentRef, mode } = request.params as { agentRef: string; mode: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (typeof body['unitPrice'] !== 'number') throw new DomainError('unitPrice가 없다', 400)
+
+    await registerPrice(agentRef, mode, body['unitPrice'], operator.subject)
+    return reply.code(204).send()
+  })
+
+  app.get('/agents/:agentRef/prices', async (request, reply) => {
+    const { agentRef } = request.params as { agentRef: string }
+    return reply.send(await listPrices(agentRef))
+  })
+
   // S-10 Contract Registry — 참조·서명 상태만. 체결을 실행하지 않는다 (I-4)
   app.post('/parties/:partyId/contracts', async (request, reply) => {
     const { partyId } = request.params as { partyId: string }
@@ -386,6 +410,10 @@ export const buildServer = (): FastifyInstance => {
     for (const field of ['issuer', 'subject', 'mode', 'sessionId', 'idempotencyKey']) {
       if (!isNonEmptyString(body[field])) throw new DomainError(`${field}가 없다`, 400)
     }
+    // **어느 에이전트로 불렸는가**(`IR-9` ②). 선택이다 — 부르는 쪽(ethos)이 아직
+    // 넘기지 않으므로 필수로 만들면 지금 도는 차감이 끊긴다. 주면 등재 가격이
+    // 이기고, 그 쌍에 값이 없으면 **지어내지 않고 거절한다**
+    const agentRef = isNonEmptyString(body['agentRef']) ? body['agentRef'] : undefined
     // 금액을 받지 않는다 — 가격표가 society에 있다. 부르는 쪽이 값을 정하면
     // 원장이 자기가 모르는 금액을 찍는다
     return reply.send(
@@ -395,6 +423,7 @@ export const buildServer = (): FastifyInstance => {
         mode: body['mode'] as string,
         sessionId: body['sessionId'] as string,
         idempotencyKey: body['idempotencyKey'] as string,
+        ...(agentRef === undefined ? {} : { agentRef }),
       }),
     )
   })

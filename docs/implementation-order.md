@@ -1074,3 +1074,56 @@ docker compose up -d     →  KMS_KEY_NAME이 필요하다
 **docker 데몬이 없다.** `docker` CLI는 있으나 소켓이 없어 `docker compose up`이 서지 않는다 — `pg18` 검증을 못 한 것과 같은 이유다.
 
 **문서의 내용은 코드에서 확인했고 절차는 실행하지 못했다.** ②(문서 밖 명령 0개)는 **호스트에서 도는 자리에서 닫힌다.**
+
+### 5.22 `IR-9` — `(에이전트, mode)` 가격표 (`023`)
+
+> **총괄:** *"`R-4` 권장안 넷을 그대로 수용한다. **society가 낸 근거가 총괄의 것보다 낫다. 고칠 것이 없다.**"*
+> *"**④를 임의로 세우지 않고 청한 것이 옳았다.** `(에이전트, mode)`는 참여자에 딸린 속성이 아니라 **자기 이력을 갖는 것**이고, `R-3`이 그 위에 온다."*
+
+#### 표다. 칸이 아니다
+
+```sql
+create table agent_price (
+  agent_ref uuid not null references participant (id),
+  mode text not null,
+  unit_price integer not null check (unit_price > 0),   -- 팸 (AP-4)
+  registered_by text not null,
+  registered_at timestamptz not null default now(),
+  primary key (agent_ref, mode)
+);
+```
+
+**참여자 레코드의 칸으로 뒀으면 모드가 사라지고**(ethos 하나에 셋) **이력을 걸 자리도 없다.**
+
+| 판단 | |
+|---|---|
+| **`mode`에 열거를 걸지 않는다** | society의 가격표 어휘이지 terra 계약이 아니다 — **새 모드는 행을 더하는 것으로 열린다** |
+| **`registered_by`는 발급자 `subject`** | 참여자 id가 아니다. `requireOperator`가 *"Directory 연결을 요구하지 않는다"*이므로 **참여자로 풀면 연결 없는 운영자가 403을 받는다** — 실제로 시험이 그것을 잡았다 |
+| **이력 표를 미리 세우지 않았다** | `R-3`(가격이 바뀌는 절차)이 아직 안 정해졌다. **어떻게 바꾸는지 정해지기 전에 이력의 모양을 굳히면 그것이 답을 먼저 주장한다** |
+
+#### `kind = 'agent'`를 **읽는 곳**에서 막는다
+
+외래 키는 존재만 보고 `require_participant`도 종류를 보지 않는다 — **둘 다 사람 id를 통과시킨다.**
+
+→ **`consume`의 조회가 `participant.kind = 'agent'`로 좁힌다.** 저장을 막는 것보다 좁은 자리이고, **과금은 에이전트로 불린 몫만**이라는 경계(주관자 확정)가 지켜지는 곳도 거기다. 등재 경로에서도 400으로 막지만 **그것은 진단이고 보증은 조회에 있다.**
+
+#### `agentRef`는 **선택**이다 — `IR-9` ③이 지시다
+
+```
+agentRef 있음  →  agent_price(agentRef, mode)   없으면 409. 지어내지 않는다
+agentRef 없음  →  SESSION_COST[mode]            종전 그대로
+```
+
+**`SESSION_COST`를 지우지 않는다.** society가 적은 *"이 표를 지금 지우면 차감이 멈춘다"*가 그대로 지시가 됐다 — **부르는 쪽(ethos)이 아직 넘기지 않는다.**
+
+> **지우는 시점은 ethos가 `agentRef`를 넘기기 시작한 뒤다.** 그때 `R8` ①의 나머지(ethos 상수 제거)도 함께 닫힌다. **순서상 society가 먼저이고, ethos IR-9가 그 뒤를 받는다.**
+
+#### 등재는 **운영자 전용**
+
+`PUT /agents/:agentRef/prices/:mode` — 명부에 넣는 것이 관리 행위인 것과 같은 자리다(`S-6`). **에이전트가 자기 가격을 스스로 올리면 자기 청구서를 자기가 쓰는 것**이 된다.
+
+**독자 선언은 운영이다.** 등재는 관리 행위이고, 조회도 값이지 화면 문구가 아니다 — `S⑥` ①의 시험이 새 경로 둘을 바로 걸었다.
+
+#### 시험이 고정하는 것
+
+**같은 `(issuer, subject, mode)`인데 에이전트가 다르면 다른 값이 찍힌다** — `cheap`은 2팸, `dear`는 40팸. 그리고 등재 안 된 쌍은 409, `agentRef` 없으면 `SESSION_COST`, 사람에게 등재하면 400.

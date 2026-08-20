@@ -65,6 +65,9 @@ export const AUDIENCE: Record<string, Audience> = {
    * 않아야 할 값이 화면 재료가 된다.
    */
   'GET /agents': 'operation',
+  /** 등재는 관리 행위이고, 조회도 값이지 화면 문구가 아니다 (`IR-9` ①) */
+  'PUT /agents/:agentRef/prices/:mode': 'operation',
+  'GET /agents/:agentRef/prices': 'operation',
   'GET /consults/:consultId/exchanges': 'operation',
   'GET /parties/:partyId/gate-decisions': 'operation',
   'POST /participants': 'operation',

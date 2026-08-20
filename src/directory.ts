@@ -135,3 +135,57 @@ export const listAgents = async (): Promise<(Participant & { endpoint: string | 
     return { ...participant, endpoint }
   })
 }
+
+/**
+ * `(에이전트, mode)` 가격 등재 — **주관자 확정 *"가격은 에이전트에 등재"***.
+ *
+ * **Directory가 자리다**(`S-6` — *"Directory가 참여자를 소유한다"*). 집행하는 곳과
+ * 등재하는 곳이 같으면 **읽으러 나갈 일이 없다** — 1차가 *"ANS를 런타임 경로로
+ * 쓰지 않는다"*(설계 §11.4)로 정한 것과 맞는다.
+ *
+ * **카드의 `unitPrice`는 호가로 남는다.** 카드는 내거는 값, 등재는 집행하는
+ * 값이다 — 둘이 같은 사실을 말하지 않으므로 어긋날 것이 없다(`V-1`).
+ *
+ * **값은 팸이다**(`AP-4`). 정수이고, `R-3`(가격이 바뀌는 절차)이 이 표 위에 온다.
+ */
+export const registerPrice = async (
+  agentRef: string,
+  mode: string,
+  unitPrice: number,
+  registeredBy: string,
+): Promise<void> => {
+  if (!Number.isInteger(unitPrice) || unitPrice <= 0) {
+    throw new DomainError('단가는 양의 정수(팸)다', 400)
+  }
+
+  const { rows } = await pool.query<{ kind: string }>('select kind from participant where id = $1', [
+    agentRef,
+  ])
+  const participant = rows[0]
+  if (!participant) throw new DomainError('Directory에 없는 참여자다', 404)
+  // 과금은 **에이전트로 불린 몫**만이다(주관자 경계 확정) — mentor 구독과
+  // ethos 크레딧은 자체 앱 사용자용이고 society 원장을 지나지 않는다
+  if (participant.kind !== 'agent') throw new DomainError('에이전트가 아니다', 400)
+
+  // 값이 바뀌면 덮는다. **이력은 `R-3`이 정해질 때 온다** — 지금 이력 표를
+  // 미리 세우면 어떻게 바꾸는지 정해지기 전에 그 모양이 굳는다
+  await pool.query(
+    `insert into agent_price (agent_ref, mode, unit_price, registered_by)
+     values ($1, $2, $3, $4)
+     on conflict (agent_ref, mode)
+     do update set unit_price = excluded.unit_price,
+                   registered_by = excluded.registered_by,
+                   registered_at = now()`,
+    [agentRef, mode, unitPrice, registeredBy],
+  )
+}
+
+export type AgentPrice = { mode: string; unitPrice: number }
+
+export const listPrices = async (agentRef: string): Promise<AgentPrice[]> => {
+  const { rows } = await pool.query<{ mode: string; unit_price: number }>(
+    'select mode, unit_price from agent_price where agent_ref = $1 order by mode',
+    [agentRef],
+  )
+  return rows.map((row) => ({ mode: row.mode, unitPrice: Number(row.unit_price) }))
+}

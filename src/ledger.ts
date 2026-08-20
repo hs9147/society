@@ -26,15 +26,16 @@ import { pid } from './pseudonym.js'
  * 말하면 반드시 어긋난다. 어휘가 늘면 아래 `costOf`가 `400`으로 잡는다(`R8` ②).
  *
  * ---
- * **이 표의 자리가 열렸다.** 주관자가 *"가격은 에이전트에 등재"*로 정했다 —
- * **`R8` ①의 전제(가격표가 society로 온다)가 뒤집힌다.** 가격은 전역 하나가
- * 아니라 **에이전트마다**이고, 호출 원가가 에이전트마다 다르므로 그쪽이 맞다.
+ * **자리가 옮겨졌다.** 주관자가 *"가격은 에이전트에 등재"*로 정했고 `IR-9`가
+ * `R-4` 권장 넷을 그대로 수용했다 — **가격은 `agent_price(에이전트, mode)`에
+ * 있다.** `R8` ①의 전제(가격표가 society로 온다)는 뒤집혔다.
  *
- * **아직 옮기지 않았다. 옮길 수가 없다** — `/ledger/consume`이 **어느 에이전트인지
- * 받지 않는다**(`issuer`는 사용자 신원의 발급자이지 에이전트가 아니다). 등재
- * 자리와 전달 방법이 정해지기 전에 이 표를 지우면 **차감이 멈춘다.**
+ * **이 표는 그대로 둔다 (`IR-9` ③이 지시다).** `consume`에 `agentRef`가 오면
+ * 등재 가격이 이기고, **안 오면 여기로 떨어진다** — 부르는 쪽(ethos)이 아직
+ * 넘기지 않으므로 **지우면 차감이 멈춘다.**
  *
- * → [10차 질의서 `R-4`](../docs/work-order-inquiry-10.md)
+ * **지우는 시점은 ethos가 `agentRef`를 넘기기 시작한 뒤다.** 그때 `R8` ①의
+ * 나머지(ethos 상수 제거)도 함께 닫힌다.
  */
 export const SESSION_COST: Record<string, number> = { quick: 1, deep: 5, family: 20 }
 
@@ -188,6 +189,36 @@ export type ConsumeInput = {
   mode: string
   sessionId: string
   idempotencyKey: string
+  /**
+   * **어느 에이전트로 불렸는가**(`IR-9` ②). 주면 그 에이전트의 등재 가격을 쓰고,
+   * 없으면 종전 `SESSION_COST`로 떨어진다 — **`IR-9` ③이 그 표를 지우지 말라고
+   * 정했다.** 부르는 쪽(ethos)이 아직 넘기지 않으므로 지우면 차감이 멈춘다.
+   */
+  agentRef?: string
+}
+
+/**
+ * `(에이전트, mode)` 등재 가격. **없으면 지어내지 않고 거절한다**(`IR-9` ① 완료 기준).
+ *
+ * **`kind = 'agent'`로 좁힌다.** `agent_price`의 외래 키는 존재만 보므로 사람 id에
+ * 붙은 행이 있을 수 있고, **그런 행은 여기서 걸러져 절대 쓰이지 않는다** — 과금은
+ * **에이전트로 불린 몫**만이라는 경계(주관자 확정)가 지켜지는 자리다.
+ */
+const registeredPrice = async (
+  client: PoolClient,
+  agentRef: string,
+  mode: string,
+): Promise<number> => {
+  const { rows } = await client.query<{ unit_price: number }>(
+    `select p.unit_price from agent_price p
+       join participant a on a.id = p.agent_ref and a.kind = 'agent'
+      where p.agent_ref = $1 and p.mode = $2`,
+    [agentRef, mode],
+  )
+  const price = rows[0]
+  // 지어낸 값으로 찍은 차감은 되돌릴 근거가 없다 — `costOf`가 선 자리와 같다
+  if (!price) throw new DomainError(`등재된 가격이 없다: ${agentRef} / ${mode}`, 409)
+  return Number(price.unit_price)
 }
 
 export type ConsumeResult = {
@@ -274,9 +305,12 @@ export const spend = async (
  * 된다. **원장은 추가 전용이라 지난 행에 모드를 뒤늦게 붙일 수 없다.**
  */
 export const consume = async (input: ConsumeInput): Promise<ConsumeResult> => {
-  const cost = costOf(input.mode)
-
   return transaction(async (client) => {
+    // 에이전트를 알면 등재 가격이 이긴다. 모르면 종전 표다(`IR-9` ③)
+    const cost = input.agentRef
+      ? await registeredPrice(client, input.agentRef, input.mode)
+      : costOf(input.mode)
+
     const { partyId } = await bearingPartyOf(client, input.issuer, input.subject)
     const spent = await spend(client, partyId, cost, {
       sessionId: input.sessionId,
