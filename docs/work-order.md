@@ -1557,3 +1557,47 @@ GET  /channels                 ← 없다
 slime이 *"메뉴가 계약이 되면 에이전트가 사용자를 화면 사이로 미는 손을 얻는다 — **피싱은 콘텐츠보다 이동으로 이루어진다**"*고 적고 메뉴를 계약 밖에 두기로 했다.
 
 **목록이 society에서 오면 그 위험이 아예 없다.** 내가 속한 채널은 **사실**이지 누가 낸 **제안**이 아니다.
+
+### IR-10 추가 ② — 발급자가 정해졌다. `auth.ts`가 깨진다 (2026-08-20)
+
+> **주관자 확정:** *"최적안 진행"* — `B5` = **Identity Platform**, `ADR-1` 축 가 = **안 A(society 동거)**
+> **정본:** [업무지시서 §47](https://github.com/hs9147/chofam/blob/main/docs/work-orders.md)
+
+### 총괄이 검증자 넷을 실측했다 — society만 경로를 지어낸다
+
+```
+src/auth.ts:28   await fetch(`${issuer.replace(/\/$/, '')}/keys`)
+```
+
+**Identity Platform의 발급자는 `https://securetoken.google.com/<project>`이고 JWKS는 그 아래가 아니다.** `${issuer}/keys`는 **표준이 아니라 가정**이었고, 그 가정이 `INFRA-7`에서 통한 것은 **대체 검증에 쓴 목업 JWKS 서버를 그 모양으로 세웠기 때문**이다.
+
+| 저장소 | 어떻게 찾나 | |
+|---|---|---|
+| **ethos** | `/.well-known/openid-configuration` → `jwks_uri` | ✅ **본으로 삼는다** |
+| **society** | `${issuer}/keys` | ⛔ **여기** |
+| afo | 정적 JWKS | ⛔ 별건으로 지시됨 |
+
+### 할 것
+
+| # | | 완료 기준 |
+|---|---|---|
+| **①** | **디스커버리로 바꾼다** — `${issuer}/.well-known/openid-configuration`을 읽고 그 문서의 `jwks_uri`에서 키를 가져온다 | **발급자 URL만 알고 시작해 키에 닿는다.** 경로를 코드가 짓지 않는다 |
+
+**본:** ethos [`oidc.verifier.ts:134-145`](https://github.com/hs9147/ethos/blob/main/apps/core-api/src/auth/oidc.verifier.ts) — 디스커버리 1회, `jwks_uri` 캐시, 키 캐시와 재조회 간격이 따로.
+
+> **`INFRA-11` §4에서 ethos가 `UPSTREAM_UNAVAILABLE`로 떨어진 자리가 이것의 반대편이었다** — JWKS는 서 있는데 **가리키는 표지가 없어** 표준 검증자가 길을 잃었다. **표지를 세웠으니 이제 표지를 읽는 쪽을 고친다.**
+
+### 안 A 확정 — society가 Hub를 안는다
+
+**`ADR-1`이 안 A로 닫혔다.** society가 slime `core`를 **Kotlin/JS 라이브러리로** 안고 자체 Hub를 돈다.
+
+| | |
+|---|---|
+| **왜 A인가** | **프로세스가 늘지 않는다.** Mac mini 여유가 ~2.6GB이고, 상주 인프라를 늘리는 것은 §9.26이 OpenBao를 기각한 그 방향이다 |
+| **`I-1`은 그대로다** | society는 여전히 화면을 만들지 않는다. **`core`는 정책 게이트·계획 모델이지 렌더러가 아니다** |
+
+**지켜야 할 한 줄 — [`INFRA-11` §4-1](https://github.com/hs9147/chofam/blob/main/docs/infra-11-rehearsal.md)이 이것을 잰다.**
+
+> **Hub는 라벨을 나르는 자리이지 만드는 자리가 아니다.** 같은 프로세스에 있으면 *"society가 낸 값"*과 *"Hub가 만든 값"*의 경계가 **코드에서 보이지 않는다.** `agentTier.label`을 `value`에서 유도하는 코드가 생기면 그것이 `V-4` 위반이다.
+
+**착수는 ④(slime 껍데기)와 함께다.** ①은 그와 무관하게 지금 할 수 있고, **`INFRA-5`의 전제라 먼저다.**
