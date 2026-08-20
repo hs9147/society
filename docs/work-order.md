@@ -1641,3 +1641,55 @@ src/auth.ts:28   await fetch(`${issuer.replace(/\/$/, '')}/keys`)
 ### 남은 것 — `INFRA-14`
 
 **배포 문서는 섰다**(IR-8 ①). **②(빈 볼륨에서 문서만 따라 돌기)가 아직이다.**
+
+---
+
+## IR-11 업무지시 — **이름이 둘인 자리가 열렸다** (2026-08-20)
+
+> **`INFRA-11`이 완료됐다** — 네 이름이 `registered`로 섰다([§49](https://github.com/hs9147/chofam/blob/main/docs/work-orders.md)).
+> **총괄이 [관계도 §6.1](https://github.com/hs9147/chofam/blob/main/docs/ecosystem-map.md)에 표시해 둔 이음매의 방아쇠가 당겨졌다.**
+
+### 실측 — 이름이 둘이다
+
+```
+society/src/gateway.ts:56·63·64        'mentor.chofam.ans' · 'ethos.chofam.ans' · 'afo.chofam.ans'
+society/src/bin/rehearsal.ts:155-157   같은 셋
+ANS 등재 (2026-08-20)                  mentor.knowledge.v1 · ethos.decision.v1 · afo.finance.v1
+```
+
+**`*.chofam.ans`는 등재 전에 society가 정한 임시 이름이었고, 이제 진짜 이름이 있다.**
+
+### 지금 깨지지 않는다 — 그것이 함정이다
+
+`resolveEndpoint`가 **`AGENT_ENDPOINTS` 고정 목록**을 찾으므로 **두 이름이 만나는 자리가 없다**(`directory.ts:45-46`). **그래서 아무 증상이 없다.**
+
+**society가 그 자리를 이미 표시해 두었다.**
+
+> `directory.ts:43` — *"**ANS 등재 후에는 이 함수만 `resolve` 호출로 바뀐다.**"*
+
+**그 조건이 방금 충족됐다.**
+
+### 다만 «이 함수만»이 아니다 — 세 곳이다
+
+**총괄이 훑었다.**
+
+| 어디 | 무엇 |
+|---|---|
+| `directory.ts:45` | `resolveEndpoint` — 고정 목록 → `resolve` |
+| **`gateway.ts:54-65`** | **`ROUTES`의 키** — 신원·방언 표가 이름으로 색인된다 |
+| **`bin/rehearsal.ts:154`** | **`CONSULT_SHAPES`의 키** |
+
+**`resolve`로 넘어가는 날 세 곳을 함께 고쳐야 한다.** 하나만 고치면 **`ROUTES`에서 이름이 안 맞아 방언을 못 찾고**, 그 실패는 *"이름이 틀렸다"*가 아니라 *"신원 규약이 비었다"*로 나타난다.
+
+### 할 것
+
+| # | | 완료 기준 |
+|---|---|---|
+| **①** | **세 곳의 이름을 등재된 것으로 바꾼다** | `*.chofam.ans`가 저장소에서 사라진다. **DB의 `participant.ans_name`도 함께** — 그것이 `ROUTES` 조회의 입력이다 |
+| ② | **`resolveEndpoint`를 `resolve` 호출로 바꿀지는 society가 정한다** | 설계 §11.4가 *"ANS를 런타임 경로로 쓰지 않는다"*로 정했으므로 **고정 목록을 유지하는 것도 답이다.** 유지하면 그 이유를 적는다 |
+
+> **②를 총괄이 정하지 않는 이유** — `directory.ts:43`이 *"바뀐다"*로 적었지만 그 뒤 [`R-4` 회신](https://github.com/hs9147/chofam/blob/main/docs/society-answer-10.md)에서 **«과금 경로가 외부 조회에 의존하게 된다»를 기각 사유로 썼다.** 같은 논리가 endpoint 조회에도 걸리는지는 society가 판단한다.
+
+### ①이 먼저인 이유
+
+**이름은 지금 바꿔도 아무것도 깨지지 않는다** — 고정 목록의 키를 함께 바꾸면 된다. **②를 결정한 뒤로 미루면 그때 두 가지를 한꺼번에 바꾸게 되고, 틀렸을 때 어느 쪽인지 모른다.**
