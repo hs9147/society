@@ -18,21 +18,49 @@ type Jwk = { kid?: string; kty?: string; alg?: string; n?: string; e?: string }
 
 const decode = (segment: string): Buffer => Buffer.from(segment, 'base64url')
 
-let cached: { issuer: string; at: number; keys: Map<string, Jwk> } | undefined
+let cached: { issuer: string; at: number; jwksUri: string; keys: Map<string, Jwk> } | undefined
 const CACHE_MS = 5 * 60 * 1000
+
+/**
+ * **키가 어디 있는지는 발급자가 말한다** — society가 짓지 않는다.
+ *
+ * 종전에는 `${issuer}/keys`였다. **그것은 표준이 아니라 가정이었고**, `INFRA-7`에서
+ * 통한 것은 **대체 검증에 쓴 목업 JWKS를 그 모양으로 세웠기 때문**이다. 발급자가
+ * Identity Platform으로 확정되면서(`B5`) 그 가정이 깨진다 —
+ * `https://securetoken.google.com/<project>` 아래에 `/keys`가 없다.
+ *
+ * **디스커버리 문서를 읽고 `jwks_uri`를 따라간다.** 본은 ethos
+ * `oidc.verifier.ts`이고, `INFRA-11` §4에서 ethos가 `UPSTREAM_UNAVAILABLE`로
+ * 떨어진 자리가 **이것의 반대편**이었다 — JWKS는 서 있는데 가리키는 표지가 없어
+ * 표준 검증자가 길을 잃었다.
+ */
+const discoverJwksUri = async (issuer: string): Promise<string> => {
+  const base = issuer.replace(/\/$/, '')
+  const response = await fetch(`${base}/.well-known/openid-configuration`)
+  if (!response.ok) throw new DomainError('발급자의 디스커버리 문서를 읽지 못했다', 503)
+
+  const document = (await response.json()) as { jwks_uri?: unknown }
+  if (typeof document.jwks_uri !== 'string' || !document.jwks_uri) {
+    throw new DomainError('발급자 디스커버리에 jwks_uri가 없다', 503)
+  }
+  return document.jwks_uri
+}
 
 const loadKeys = async (issuer: string): Promise<Map<string, Jwk>> => {
   const now = Date.now()
   if (cached && cached.issuer === issuer && now - cached.at < CACHE_MS) return cached.keys
 
-  const response = await fetch(`${issuer.replace(/\/$/, '')}/keys`)
+  // 디스커버리도 캐시에 함께 담는다 — 발급자가 같으면 두 번 읽을 이유가 없다
+  const jwksUri = cached?.issuer === issuer ? cached.jwksUri : await discoverJwksUri(issuer)
+
+  const response = await fetch(jwksUri)
   if (!response.ok) throw new DomainError('발급자의 키를 읽지 못했다', 503)
 
   const body = (await response.json()) as { keys?: Jwk[] }
   const keys = new Map<string, Jwk>()
   for (const key of body.keys ?? []) if (key.kid) keys.set(key.kid, key)
 
-  cached = { issuer, at: now, keys }
+  cached = { issuer, at: now, jwksUri, keys }
   return keys
 }
 

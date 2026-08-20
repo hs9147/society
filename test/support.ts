@@ -17,10 +17,21 @@ const jwk = { ...publicKey.export({ format: 'jwk' }), kid: KID, alg: 'RS256', us
 let issuerServer: Server | undefined
 let issuerUrl = ''
 
-/** `${issuer}/keys`로 JWKS를 내주는 최소 발급자를 세운다 */
+/**
+ * 디스커버리로 JWKS를 가리키는 최소 발급자를 세운다.
+ *
+ * **JWKS를 `/keys`가 아닌 자리에 둔다.** 검증자가 경로를 짓지 않고 `jwks_uri`를
+ * 따라가는지 보는 것이 요점이라, `${issuer}/keys`로 되돌아가면 **여기서 404가
+ * 나 전부 실패한다** — 그렇지 않으면 시험이 옛 코드도 통과시킨다.
+ */
 export const startIssuer = async (audience = 'society'): Promise<string> => {
   issuerServer = createServer((request, response) => {
-    if (request.url === '/keys') {
+    if (request.url === '/.well-known/openid-configuration') {
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ issuer: issuerUrl, jwks_uri: `${issuerUrl}/jwks.json` }))
+      return
+    }
+    if (request.url === '/jwks.json') {
       response.setHeader('content-type', 'application/json')
       response.end(JSON.stringify({ keys: [jwk] }))
       return

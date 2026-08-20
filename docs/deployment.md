@@ -10,7 +10,7 @@
 |---|---|---|
 | `docker` + `compose` v2 | 기동 수단 | — |
 | **GCP Cloud KMS 키** 하나와 그 키의 `decrypt` 권한 | `PEPPER`를 감싼 판으로 받는다(`K-4`) | **기동이 죽는다.** §2 참조 |
-| **OIDC 발급자**(초기 Dex — `INFRA-5`) | society는 IdP가 아니고 **서명만 확인한다**(`D-2`) | 토큰이 필요한 모든 경로가 죽는다. **`/health`는 통과한다** |
+| **OIDC 발급자**(`B5` = Identity Platform) | society는 IdP가 아니고 **서명만 확인한다**(`D-2`). **`${OIDC_ISSUER}/.well-known/openid-configuration`을 읽어 `jwks_uri`를 따라간다** — 경로를 society가 짓지 않는다 | 토큰이 필요한 모든 경로가 죽는다. **`/health`는 통과한다** |
 
 **Dex가 아직 없으면 §5의 자체 서명 발급자로 검증한다.** 그것이 지금 실행 가능한 경로다.
 
