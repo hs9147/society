@@ -1427,3 +1427,21 @@ README.md §실행    pnpm install / cp .env.example .env / pnpm dev   ← 개�
 > **확정: 경계를 긋는다** — **에이전트로 불린 몫만 society 원장으로.** mentor 구독과 ethos 크레딧은 자체 앱 사용자용으로 남는다.
 
 **ethos가 A2A 경로의 `consume`을 society 원격 호출로 돌린다.** 그 지시가 ethos IR-9에 나갔고, **①이 서기 전에는 부를 곳이 없다** — **순서상 society가 먼저다.**
+
+### IR-9 보충 — 앱의 모양이 정해졌다 (2026-08-20)
+
+> **주관자 확정:** *"society 앱은 메신저인 society, guild, mentor, afo, ethos를 메뉴로 갖는다. 각 메뉴는 사용자 개인으로 접근하고, 파티는 society를 통해 mentor, afo, ethos, terra와 협업한다."* (terra는 메뉴에서 제외)
+> **정본:** [업무지시서 §44](https://github.com/hs9147/chofam/blob/main/docs/work-orders.md)
+
+**`I-1`은 그대로다.** *"society 앱"*은 society가 만드는 것이 아니라 **slime이 그리는 것**이고, society는 계속 headless다. **껍데기 작업은 slime IR-10으로 나갔다.**
+
+**society에 새로 요구되는 것은 없다. IR-9 그대로다.** 다만 확정이 IR-9의 배경을 바꾸므로 적어 둔다.
+
+| | |
+|---|---|
+| **파티 경로** | `gateway.ts`의 신원 표가 여기에만 걸린다 — **개인 경로는 각 저장소가 직접 받는다** |
+| **`(에이전트, mode)` 표** | **파티 경로의 값이다.** 개인 경로는 그 저장소의 자체 과금이고 society 원장을 지나지 않는다 |
+| **guild** | 메뉴에는 있으나 **파티 협업 상대가 아니다.** `AGENT_ENDPOINTS`·`ROUTES`에 guild가 없는 것은 결함이 아니라 **부르지 않기로 한 것**이다 |
+| **terra** | **메뉴에서 빠졌다.** society 경유만 남는다 — Outbox 경로 그대로다 |
+
+> **`ui-intent.ts`의 제안이 메뉴 안에서 그려진다.** 메뉴 자체를 계약으로 표현할지는 **slime이 정한다**(slime IR-10 ②) — 정해지면 society가 받는다.
