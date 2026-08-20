@@ -13,6 +13,7 @@ import {
   joinChannel,
   leaveChannel,
   listMessages,
+  listMyChannels,
   openChannel,
   postMessage,
 } from './messaging.js'
@@ -147,6 +148,21 @@ export const buildServer = (): FastifyInstance => {
     )
     return reply.code(201).send(posted)
   })
+
+  /**
+   * **내가 속한 채널** (`IR-10` 추가 ①) — slime이 메뉴를 그리는 재료다.
+   *
+   * **`participantId`를 받지 않는다.** 받으면 **누가 어느 방에 있는지 훑을 수
+   * 있고**, 그것은 채널이 나르는 인증을 무의미하게 만든다. 목록은 요청이
+   * 가리키는 사람이 아니라 **토큰이 가리키는 사람의 것**이다.
+   *
+   * **내가 속한 채널은 사실이지 누가 낸 제안이 아니다** — 메뉴를 계약으로 두면
+   * 에이전트가 사용자를 화면 사이로 미는 손을 얻는다는 slime의 우려가 여기서
+   * 닫힌다.
+   */
+  app.get('/channels', async (request, reply) =>
+    reply.send(await listMyChannels(await actorOf(request))),
+  )
 
   app.get('/channels/:channelId/messages', async (request, reply) => {
     const { channelId } = request.params as { channelId: string }

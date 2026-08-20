@@ -158,3 +158,79 @@ test('message는 append-only다 — 수정·삭제가 거부된다', async () =>
     /append-only/,
   )
 })
+
+test('내 채널 목록은 토큰이 가리키는 사람의 것이다 — 나간 방은 빠진다 (IR-10 추가 ①)', async () => {
+  const mine = (
+    await app.inject({ method: 'POST', url: '/channels' })
+  ).json() as { id: string }
+  const left = (
+    await app.inject({ method: 'POST', url: '/channels' })
+  ).json() as { id: string }
+  const others = (
+    await app.inject({ method: 'POST', url: '/channels' })
+  ).json() as { id: string }
+
+  for (const channel of [mine, left]) {
+    await app.inject({
+      method: 'POST',
+      url: `/channels/${channel.id}/members`,
+      headers: alice.auth,
+    })
+  }
+  await app.inject({ method: 'POST', url: `/channels/${others.id}/members`, headers: bob.auth })
+
+  // 나간 방은 메뉴에 남지 않는다 — 떠난 방이 계속 보이면 안 된다
+  await app.inject({ method: 'DELETE', url: `/channels/${left.id}/members`, headers: alice.auth })
+
+  const listed = (
+    await app.inject({ method: 'GET', url: '/channels', headers: alice.auth })
+  ).json() as { channelId: string; kind: string; partyId: string | null }[]
+
+  const ids = listed.map((row) => row.channelId)
+  assert.ok(ids.includes(mine.id))
+  assert.ok(!ids.includes(left.id), '나간 방이 목록에 남았다')
+  assert.ok(!ids.includes(others.id), '남의 방이 목록에 나왔다')
+
+  // 토큰이 없으면 목록도 없다 — participantId를 받는 형태가 아니다
+  const anonymous = await app.inject({ method: 'GET', url: '/channels' })
+  assert.equal(anonymous.statusCode, 401)
+})
+
+test('파티 채널은 파티를, 자문 채널은 에이전트를 함께 낸다 (IR-10 추가 ①)', async () => {
+  const created = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+
+  await app.inject({
+    method: 'POST',
+    url: `/parties/${created.partyId}/transitions`,
+    headers: alice.auth,
+    payload: { to: 'Recruiting' },
+  })
+  await app.inject({
+    method: 'PUT',
+    url: `/parties/${created.partyId}/roles/design`,
+    headers: alice.auth,
+    payload: { filledBy: alice.participantId },
+  })
+
+  const listed = (
+    await app.inject({ method: 'GET', url: '/channels', headers: alice.auth })
+  ).json() as {
+    channelId: string
+    kind: string
+    partyId: string | null
+    agents: { displayName: string }[]
+  }[]
+
+  const partyChannel = listed.find((row) => row.channelId === created.channelId)
+  assert.ok(partyChannel, '파티 채널이 목록에 없다')
+  assert.equal(partyChannel.kind, 'C1')
+  assert.equal(partyChannel.partyId, created.partyId, '파티 채널이 파티를 안 가리킨다')
+  // 이 방에는 에이전트가 없다 — 없으면 빈 배열이지 null이 아니다
+  assert.deepEqual(partyChannel.agents, [])
+})

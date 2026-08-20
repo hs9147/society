@@ -39,6 +39,8 @@ export const AUDIENCE: Record<string, Audience> = {
   'GET /parties/:partyId/balance': 'user',
   'GET /parties/:partyId/ui-intents': 'user',
   'GET /channels/:channelId/messages': 'user',
+  /** 메뉴의 재료다 — 표시 이름이 실려 나간다 (`IR-10` 추가 ①) */
+  'GET /channels': 'user',
   'GET /participants/:participantId': 'user',
   'GET /participants/:participantId/reputation': 'user',
   'POST /parties': 'user',
