@@ -161,3 +161,60 @@ export const listMessages = async (channelId: string, after = 0): Promise<Messag
     createdAt: row.created_at,
   }))
 }
+
+export type ChannelSummary = {
+  channelId: string
+  kind: ChannelKind
+  /** `C1`이면 그 파티. 아니면 `null` */
+  partyId: string | null
+  /**
+   * 이 방의 에이전트들. **메뉴 이름이 여기서 나온다** — `C3` 셋이
+   * mentor·afo·ethos로 갈린다
+   */
+  agents: { participantId: string; displayName: string; ansName: string | null }[]
+}
+
+/**
+ * **내가 속한 채널** (`IR-10` 추가 ①).
+ *
+ * **`participantRef`는 토큰에서 온다. 요청 본문이나 경로에서 받지 않는다.**
+ * 남의 id로 부를 수 있으면 **누가 어느 방에 있는지 훑을 수 있고**, 그것은
+ * 채널이 나르는 인증을 무의미하게 만든다 — afo가 같은 자리에서 같은 판단을
+ * 했다: *"사용자가 보낸 값으로 스냅샷을 가리킬 수 있으면 다중 사용자가 아니라
+ * 공용 저장소다."*
+ *
+ * **나간 방은 빼고 준다**(`left_at`). 남기면 **떠난 방이 메뉴에 계속 보인다.**
+ *
+ * 표시 이름은 Directory의 `display_name`이다 — **사용자 언어의 정본이 society이고
+ * 표면이 만들지 않는다**(`V-4`).
+ */
+export const listMyChannels = async (participantRef: string): Promise<ChannelSummary[]> => {
+  const { rows } = await pool.query<{
+    id: string
+    kind: ChannelKind
+    party_id: string | null
+    agents: { participantId: string; displayName: string; ansName: string | null }[] | null
+  }>(
+    `select c.id, c.kind, c.party_id,
+            (select json_agg(json_build_object(
+                      'participantId', p.id,
+                      'displayName', p.display_name,
+                      'ansName', p.ans_name) order by p.ans_name)
+               from channel_member a
+               join participant p on p.id::text = a.member_ref
+              where a.channel_id = c.id and a.member_kind = 'agent' and a.left_at is null
+            ) as agents
+       from channel c
+       join channel_member m on m.channel_id = c.id
+      where m.member_ref = $1 and m.left_at is null
+      order by c.created_at, c.id`,
+    [participantRef],
+  )
+
+  return rows.map((row) => ({
+    channelId: row.id,
+    kind: row.kind,
+    partyId: row.party_id,
+    agents: row.agents ?? [],
+  }))
+}

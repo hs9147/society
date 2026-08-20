@@ -648,3 +648,77 @@ test('사용자 잔고는 표시 문자열을 계약값과 나란히 낸다. 운
   assert.equal(opsBody['balanceDisplay'], undefined, '운영 응답에 사용자 언어가 섞였다')
   assert.equal(opsBody['expiredDisplay'], undefined, '운영 응답에 사용자 언어가 섞였다')
 })
+
+test('등재된 (에이전트, mode) 가격이 이긴다 — 없는 쌍은 지어내지 않고 거절한다 (IR-9)', async () => {
+  const actor = await makeActor(app, 'ledger-frank')
+  const subject = await subjectOf(actor.participantId)
+  const partyId = await soloPartyOf(actor.participantId)
+  await post('/ledger/purchase', { issuer: issuerUrl, subject, credits: 500 })
+
+  const agentOf = async (name: string): Promise<string> =>
+    (
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/participants',
+          headers: operatorAuth(),
+          payload: {
+            kind: 'agent',
+            displayName: name,
+            ansName: `${name}-${randomUUID()}.chofam.ans`,
+            trustTier: 'domain',
+          },
+        })
+      ).json() as { id: string }
+    ).id
+
+  const cheap = await agentOf('cheap')
+  const dear = await agentOf('dear')
+
+  const priceOf = async (agentRef: string, unitPrice: number) =>
+    app.inject({
+      method: 'PUT',
+      url: `/agents/${agentRef}/prices/quick`,
+      headers: operatorAuth(),
+      payload: { unitPrice },
+    })
+  assert.equal((await priceOf(cheap, 2)).statusCode, 204)
+  assert.equal((await priceOf(dear, 40)).statusCode, 204)
+
+  const consumeWith = async (agentRef?: string) =>
+    post('/ledger/consume', {
+      issuer: issuerUrl,
+      subject,
+      mode: 'quick',
+      sessionId: randomUUID(),
+      idempotencyKey: randomUUID(),
+      ...(agentRef === undefined ? {} : { agentRef }),
+    })
+
+  // 같은 (issuer, subject, mode)인데 에이전트가 다르면 다른 값이 찍힌다
+  assert.equal((await consumeWith(cheap)).body['charged'], 2)
+  assert.equal((await consumeWith(dear)).body['charged'], 40)
+
+  // 등재되지 않은 쌍은 거절한다 — 지어낸 값으로 찍은 차감은 되돌릴 근거가 없다
+  const noPrice = await post('/ledger/consume', {
+    issuer: issuerUrl,
+    subject,
+    mode: 'deep',
+    sessionId: randomUUID(),
+    idempotencyKey: randomUUID(),
+    agentRef: cheap,
+  })
+  assert.equal(noPrice.statusCode, 409)
+
+  // 에이전트를 안 주면 종전 표로 떨어진다 (IR-9 ③ — 부르는 쪽이 아직 안 넘긴다)
+  assert.equal((await consumeWith()).body['charged'], SESSION_COST['quick'])
+
+  // 사람에게 붙은 가격 행은 쓰이지 않는다 — 등재 자체가 막힌다
+  const person = await app.inject({
+    method: 'PUT',
+    url: `/agents/${actor.participantId}/prices/quick`,
+    headers: operatorAuth(),
+    payload: { unitPrice: 1 },
+  })
+  assert.equal(person.statusCode, 400)
+})
