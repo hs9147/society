@@ -131,8 +131,9 @@ select idempotency_key, max(created_at) - min(created_at) as span
 
 | 항목 | 이유 |
 |---|---|
-| S-5 배포 | **B-1 미결** — 변화 없음. `pepperFingerprint`(착수 조건 2의 수단)는 준비됐다 |
-| S-9 · S-10 · S-11 | Directory↔a_guild 경계 · D-8 · terra T-M3 대기 그대로 |
+| ~~S-5 배포~~ | **더는 막히지 않는다 (2026-08-18).** `B-1` 확정 · `INFRA-3` 실측 통과 — 이 줄은 **`B-1` 미결 — 변화 없음**으로 남아 있었고, **정확히 변화가 있던 줄이었다**([진행 가능 목록](feasible-scope.md) §2) |
+| S-9 · S-11 | Directory↔a_guild 경계 · terra T-M3 대기 그대로 |
+| S-10 | **`D-8` 집계식 — M3 전으로 *연기*.** 미확정과 다르다: **언제 다시 보는지가 정해진 것**이다 |
 
 ---
 
