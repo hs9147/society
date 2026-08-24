@@ -7,6 +7,8 @@ import { createSign, generateKeyPairSync } from 'node:crypto'
 import { type Server, createServer } from 'node:http'
 import type { FastifyInstance } from 'fastify'
 import { forgetKeys } from '../src/auth.js'
+import { setPepper } from '../src/config.js'
+import { unwrapPepper } from '../src/kms.js'
 
 const KID = 'test-key'
 const OPERATOR = 'operator'
@@ -105,4 +107,22 @@ export const makeActor = async (app: FastifyInstance, name: string): Promise<Act
 
   const token = mintToken(subject)
   return { participantId: created.id, token, auth: { authorization: `Bearer ${token}` } }
+}
+
+/**
+ * `K-4` 뒤로 `PEPPER`가 KMS로 감싸진 배포에서 시험을 돌리기 위한 초기화다.
+ *
+ * **`index.ts`의 KMS 언랩(`setPepper`)은 부팅 경로에만 있다.** `buildServer()`를
+ * 직접 부르는 시험은 그 경로를 거치지 않으므로, 평문 `PEPPER`가 없는 배포(K-4
+ * 이후가 정상이다)에서는 `config.pepper`가 `환경 변수 PEPPER가 없다`로 죽는다 —
+ * `POST /participants`가 `500`을 내고 그 아래 흐름이 전부 갈린다. 각 시험 파일의
+ * `before()`가 이것을 부른다.
+ *
+ * `KMS_KEY_NAME`·`PEPPER_WRAPPED`가 없으면 아무것도 하지 않는다 — 평문 `PEPPER`로
+ * 돌리는 로컬 개발 경로는 그대로 산다.
+ */
+export const ensurePepper = async (): Promise<void> => {
+  const keyName = process.env['KMS_KEY_NAME']
+  const wrappedKey = process.env['PEPPER_WRAPPED']
+  if (keyName && wrappedKey) setPepper(await unwrapPepper({ keyName, wrappedKey }))
 }

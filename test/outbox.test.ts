@@ -6,7 +6,7 @@ import { migrate } from '../src/migrate.js'
 import { EVENT_TYPES, type Envelope, drainOutbox, enqueue, replayRejected } from '../src/outbox.js'
 import { pepperFingerprint, pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
-import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
+import { type Actor, ensurePepper, makeActor, startIssuer, stopIssuer } from './support.js'
 
 const app = buildServer()
 
@@ -20,6 +20,7 @@ let endpoint = ''
 let alice: Actor
 
 before(async () => {
+  await ensurePepper()
   await startIssuer()
   await migrate()
   alice = await makeActor(app, 'alice')

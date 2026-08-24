@@ -4,7 +4,7 @@ import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
 import { pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
-import { mintToken, operatorAuth, startIssuer, stopIssuer } from './support.js'
+import { ensurePepper, mintToken, operatorAuth, startIssuer, stopIssuer } from './support.js'
 
 /**
  * 고정 목록을 테스트가 직접 세운다 — 주변 환경의 `AGENT_ENDPOINTS`에
@@ -20,6 +20,7 @@ process.env['AGENT_ENDPOINTS'] = JSON.stringify({
 const app = buildServer()
 
 before(async () => {
+  await ensurePepper()
   await startIssuer()
   await migrate()
   // ANS 이름이 유일하므로 반복 실행하려면 비우고 시작해야 한다

@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
 import { buildServer } from '../src/server.js'
-import { type Actor, makeActor, startIssuer, stopIssuer } from './support.js'
+import { type Actor, ensurePepper, makeActor, startIssuer, stopIssuer } from './support.js'
 
 const app = buildServer()
 let alice: Actor
@@ -11,6 +11,7 @@ let bob: Actor
 let mallory: Actor
 
 before(async () => {
+  await ensurePepper()
   await startIssuer()
   await migrate()
   alice = await makeActor(app, 'alice')
