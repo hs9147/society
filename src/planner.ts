@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import type { ChannelSummary } from './messaging.js'
 import { getParty, type PartyState } from './party.js'
@@ -50,13 +51,45 @@ const core = (): SlimeCore | null => {
 }
 
 /**
- * 아직 정책을 싣지 않는다.
+ * 정책 표가 없을 때.
  *
- * **빈 규칙 표로도 계획이 난다** — 실측으로 확인했다. 정책의 정본은 slime
- * (`hub-dev/policy.yaml`)이고, 그것을 society가 사본으로 지니면 **정책이 두 곳에서
- * 갈린다.** 배포 경로가 정해질 때 그 값이 여기로 온다.
+ * **빈 규칙 표로도 계획이 난다** — 다만 **판정이 늘 `allow`다.**
+ * 그것이 무엇을 뜻하는지는 [policy] 참조.
  */
 const EMPTY_POLICY = JSON.stringify({ gateVersion: 'society/none', rules: [] })
+
+let cachedPolicy: string | undefined
+
+/**
+ * 컴파일된 규칙 표. **slime의 산출물을 읽는다** — 사본을 지니지 않는다.
+ *
+ * 정본은 slime의 `policy.yaml`이고 `:core:compilePolicy`가 JSON으로 낸다.
+ * YAML 파서는 `jvmMain`에만 있고 **그것이 맞다** — 디바이스도 컴파일된 테이블만
+ * 받는다(slime 아키텍처 §5.1). society도 Node이므로 같은 처지다.
+ *
+ * ## 없으면 확인 관문이 없다
+ *
+ * `core`가 없을 때와 다르다. **표가 없으면 계획은 그대로 나지만 `verdict`가 늘
+ * `allow`이고, 렌더러는 `policyDecision.verdict`만 보므로 고위험 행동이 확인 없이
+ * 눌린다.** society가 보내는 `constraints.requiresConfirmation`은 **거기까지 가지
+ * 않는다** — 실측으로 확인했다.
+ *
+ * 그래도 던지지 않는다. **표가 없다고 채널이 안 열리면 그것대로 못 쓴다**(`INFRA-13`).
+ */
+const policy = (): string => {
+  if (cachedPolicy !== undefined) return cachedPolicy
+  const path = process.env['SLIME_POLICY_PATH']
+  if (path === undefined || path.trim() === '') {
+    cachedPolicy = EMPTY_POLICY
+    return cachedPolicy
+  }
+  try {
+    cachedPolicy = readFileSync(path, 'utf8')
+  } catch {
+    cachedPolicy = EMPTY_POLICY
+  }
+  return cachedPolicy
+}
 
 /** 계획과, 그 계획이 그린 버튼이 무엇을 뜻하는지 */
 export type ChannelPlan = { plan: unknown; actions: Map<string, PartyState> }
@@ -114,7 +147,8 @@ export const planForChannel = async (channel: ChannelSummary): Promise<ChannelPl
       // **증적이 필요한 전이는 버튼으로 내지 않는다.** `slime.user.action` 봉투는
       // `{ actionId }` 하나뿐이라 증적을 실을 자리가 **없다** — 그려도 누르면
       // 반드시 409다. 실측으로 확인했다: `Settling`에서 *정산 실행 확인*이
-      // `risk: high` · 확인 관문까지 붙은 채로 나오고 있었다.
+      // `risk: high`로 나오고 있었다 (그때는 정책 표가 없어 **확인 관문도 없었다** —
+      // 고위험 버튼이 그냥 눌렸다).
       //
       // **판정이 아니라 데이터 읽기다.** `ui-intent.ts`가 이미 `requires`에
       // 적어 두었고 여기서 그것을 버리고 있었다. 가드를 복제하는 것이 아니다 —
@@ -160,6 +194,19 @@ export const planForChannel = async (channel: ChannelSummary): Promise<ChannelPl
     // **채널마다 1로 시작한다.** 계획이 바뀔 때 올릴 값이고, 지금은 계획이
     // 채널당 하나뿐이라 늘 1이다 — 늘어나는 순간 이 자리가 그것을 나른다
     stateVersion: 1,
+    // **정책 게이트가 보는 것은 이 값이다** — 조각의 `risk`가 아니다
+    // (`VariantPlanner:244` — `risk = request.taskRisk`). 종전에는 보내지 않아
+    // 파서가 `"low"`로 채웠고, **고위험이 게이트에 닿지 않았다.**
+    //
+    // **조각 중 최고를 싣는다.** `policyDecision`은 계획당 하나이고
+    // **조각별 관문은 계약에 없다** — 그래서 고위험이 하나라도 있으면 그 화면의
+    // 행동이 **전부** 확인 전까지 잠긴다.
+    //
+    // **오늘은 그 대가가 물리지 않는다.** 버튼이 되는 전이 중 고위험은
+    // `Contracting → Executing` 하나뿐이고 그 상태에는 다른 전이가 없다
+    // (`Settling → Completed`는 증적이 필요해 버튼이 아니다).
+    // 고위험과 저위험이 한 상태에 섞이면 그때 물린다.
+    taskRisk: requiresConfirmation ? 'high' : 'low',
     trigger: 'userAction',
     snapshotRef: `snapshot://society/channel/${channel.channelId}`,
     // **계약 형식이다** — slime `contracts/ui-intent-proposal.schema.json`.
@@ -190,7 +237,7 @@ export const planForChannel = async (channel: ChannelSummary): Promise<ChannelPl
 
   let out: string
   try {
-    out = slime.plan(EMPTY_POLICY, JSON.stringify(request))
+    out = slime.plan(policy(), JSON.stringify(request))
   } catch {
     // 파서가 던진 것이다 — **재료가 계약과 어긋났다.** 채널은 그대로 열어 둔다
     return null

@@ -2,7 +2,7 @@
 
 > **총괄 지시:** [`work-orders.md` §56](https://github.com/hs9147/chofam/blob/main/docs/work-orders.md)
 > **구현:** `src/hub.ts` · `src/planner.ts` · **시험:** `test/hub.test.ts` · `test/planner.test.ts`
-> **기준일:** 2026-08-24 — 실측 **171건 · 실패 0**
+> **기준일:** 2026-08-24 — 실측 **173건 · 실패 0**
 
 ---
 
@@ -144,7 +144,7 @@ afo가 `web` 없이 A2A만 세운 것과 같은 판단이다(`INFRA-13`) — **�
 
 | | 왜 |
 |---|---|
-| **정책** | 빈 규칙 표로도 계획이 난다(실측). 정본은 slime(`hub-dev/policy.yaml`)이고 **society가 사본을 지니면 정책이 두 곳에서 갈린다** |
+| ~~**정책**~~ | **§5.7에서 실었다** (2026-08-24) |
 | **`DeviceView`** | 기본값 `device:web`/`web`. **렌더러가 보내면 그때 정확해진다** |
 | ~~**`ui-intent.ts`의 전이 명령**~~ | **§5.5에서 실었고 §5.6에서 눌린다** (2026-08-24) |
 
@@ -259,6 +259,57 @@ role = "payment.confirm"  +  action = "Completed"  →  componentId = "payment.c
 > ⚠️ **같은 방의 다른 사람 버튼은 다음 `select`까지 낡는다.** 연결마다 다시 계획을 내면
 > 전이 한 번에 `core`를 N번 부른다. 낡은 버튼은 409 + 사유로 처리한다 —
 > `stateVersion`을 새로 들이지 않는 이유도 같다.
+
+#### 5.7 정책 게이트를 켰다 — **없는 동안 확인 관문이 없었다** (2026-08-24)
+
+##### 무엇이 잘못돼 있었나
+
+`HtmlRenderer:76` — `needsConfirmation = accepted.verdict == "requireConfirmation"`.
+**렌더러는 `policyDecision.verdict`만 본다.** society가 보내는
+`constraints.requiresConfirmation`은 **거기까지 가지 않는다.**
+
+빈 표는 판정이 늘 `allow`다. 그래서 **고위험 전이가 확인 없이 그냥 눌렸다** —
+`actionsDisabled`도 걸리지 않았다.
+
+##### 표만 깔면 아무 일도 안 일어난다
+
+`VariantPlanner:244` — `risk = request.taskRisk`. **조각의 `risk: high`를 정책은 보지 않는다.**
+그리고 society는 `taskRisk`를 **아예 안 보냈고** 파서가 `"low"`로 채웠다.
+
+컴파일된 표를 JS `core`에 직접 먹여 확인했다.
+
+| | `gateVersion` | `verdict` |
+|---|---|---|
+| 빈 표 (종전) | `society/none` | `allow` |
+| 실제 표 · `taskRisk` 없음 | `pol-hub-dev` | **`allow`** |
+| 실제 표 · `taskRisk=high` | `pol-hub-dev` | **`requireConfirmation`** |
+
+**둘이 같이 가야 걸린다.** 그래서 한 판이다.
+
+##### 표는 **산출물**로 받는다 — 사본을 지니지 않는다
+
+`SLIME_POLICY_PATH`로 읽는다. **`SLIME_CORE_PATH`와 같은 모양**이고 없으면 빈 표로 돈다
+(`INFRA-13`) — 다만 그때는 위에 적은 대로 **확인 관문이 없다.**
+
+정본은 slime의 `policy.yaml`이고 `:core:compilePolicy`가 JSON으로 낸다.
+YAML 파서가 `jvmMain`에만 있는 것은 **맞다** — 디바이스도 컴파일된 테이블만 받는다.
+
+##### `taskRisk`는 조각 중 최고
+
+`policyDecision`이 **계획당 하나**이고 조각별 관문은 계약에 없다. 그래서 고위험이
+하나라도 있으면 그 화면의 행동이 **전부** 잠긴다.
+
+**오늘은 그 대가가 물리지 않는다** — 버튼이 되는 고위험 전이는 `Contracting → Executing`
+하나뿐이고 그 상태에는 다른 전이가 없다. 섞이는 상태가 생기면 그때 물린다.
+
+##### 아직 죽어 있는 규칙 넷
+
+`trust.low-confidence-high-risk` · `privacy.bystander` · `ctx.hands-free-voice` ·
+`acc.layout-stability`는 **`facts`와 `userSettings`를 요구하는데 society에 그 소스가 없다.**
+그리고 **`facts`가 어디서 오는지가 주관자 미결이다**(`ADR-1` 축 나 — 인식 위치).
+
+> ⚠️ **`gateVersion`이 `pol-hub-dev`로 기록된다.** 규칙 내용은 데모용이 아니지만
+> 이름은 개발용 Hub의 것이다 — **감사 기록에 그 이름이 남는다.**
 
 ---
 

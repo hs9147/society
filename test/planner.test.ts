@@ -354,3 +354,68 @@ test('막힌 전이는 도메인의 말로 거부된다', async (t) => {
   const after = (await app.inject({ method: 'GET', url: `/parties/${party.partyId}` })).json()
   assert.equal(after.state, 'Recruiting')
 })
+
+/**
+ * 정책 게이트 — **고위험 화면이 확인을 요구한다.**
+ *
+ * **`SLIME_POLICY_PATH`가 있을 때만 돈다.** 표는 slime의 `:core:compilePolicy`가 낸다.
+ */
+const POLICY = process.env['SLIME_POLICY_PATH']
+
+test('정책 표가 있으면 고위험 화면이 확인을 요구한다', async (t) => {
+  if (CORE === undefined || CORE === '' || POLICY === undefined || POLICY === '') {
+    t.skip('SLIME_CORE_PATH 또는 SLIME_POLICY_PATH 없음')
+    return
+  }
+
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  // `Contracting → Executing`이 고위험이다 — `ui-intent.ts`의 `HIGH_RISK`에
+  // 있는 둘 중 하나이고(`contract.confirm`), 나머지 하나(`payment.confirm`)는
+  // 증적이 필요해 버튼이 되지 않는다
+  await pool.query('update party set state = $1 where id = $2', ['Contracting', party.partyId])
+
+  const summary = { channelId: party.channelId, partyId: party.partyId, title: null,
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+  const planned = await planForChannel(summary)
+  assert.ok(planned !== null)
+
+  const decision = (planned.plan as { policyDecision: { gateVersion: string; verdict: string } })
+    .policyDecision
+
+  // **판정을 낸 곳이 society가 아니라 게이트다.** 빈 표였을 때는 `society/none`이었다
+  assert.equal(decision.gateVersion, 'pol-hub-dev')
+  // 렌더러는 이 값만 본다 — `constraints.requiresConfirmation`은 여기까지 오지 않는다.
+  // **`allow`면 고위험 행동이 확인 없이 눌린다**
+  assert.equal(decision.verdict, 'requireConfirmation')
+})
+
+test('저위험만 있는 화면은 확인을 요구하지 않는다', async (t) => {
+  if (CORE === undefined || CORE === '' || POLICY === undefined || POLICY === '') {
+    t.skip('SLIME_CORE_PATH 또는 SLIME_POLICY_PATH 없음')
+    return
+  }
+
+  // `Draft`의 두 전이는 둘 다 저위험이다
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+
+  const summary = { channelId: party.channelId, partyId: party.partyId, title: null,
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+  const planned = await planForChannel(summary)
+  assert.ok(planned !== null)
+
+  const decision = (planned.plan as { policyDecision: { verdict: string } }).policyDecision
+  // **관문을 아무 데나 세우지 않는다** — 저위험까지 잠그면 확인이 의미를 잃는다
+  assert.equal(decision.verdict, 'allow')
+})
