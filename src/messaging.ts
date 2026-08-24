@@ -173,14 +173,21 @@ export type ChannelSummary = {
    */
   agents: { participantId: string; displayName: string; ansName: string | null }[]
   /**
-   * **솔로 파티라면 그 사람의 닉네임** (주관자 확정 2026-08-24 —
-   * *"솔로 파티는 사용자 닉네임이 기본값"*). 아니면 `null`.
+   * **구성원이 한 사람뿐이면 그 사람의 닉네임.** 아니면 `null`.
+   *
+   * 주관자 확정(2026-08-24) 둘이 여기서 만난다 — *"솔로 파티는 사용자 닉네임이 기본값"* ·
+   * ***"솔로는 1명 파티이고 구분 불필요."***
+   *
+   * **`role_key = 'solo'`를 보지 않는다.** 그것으로 판정하면 *"솔로 파티"*가 특별한
+   * 종류가 되는데, **특별할 것이 없다 — 사람이 하나인 파티일 뿐이다.**
+   * 인원으로 판정하면 다인 파티에 아직 한 사람만 찬 경우도 같은 답을 내고,
+   * **그것이 틀린 답이 아니다.**
    *
    * **복사하지 않고 조인해서 낸다.** `party`에 이름을 박아 두면 닉네임을 고쳤을 때
    * 파티명이 따라가지 않고, **같은 것을 둘이 가지면 갈린다**(`agentRef`가 갈렸던 자리).
    * *"기본값"*은 저장된 값이 아니라 **비어 있을 때 나오는 값**이다.
    */
-  soloOwnerName: string | null
+  soleMemberName: string | null
 }
 
 /**
@@ -203,14 +210,15 @@ export const listMyChannels = async (participantRef: string): Promise<ChannelSum
     kind: ChannelKind
     party_id: string | null
     agents: { participantId: string; displayName: string; ansName: string | null }[] | null
-    solo_owner_name: string | null
+    sole_member_name: string | null
   }>(
     `select c.id, c.kind, c.party_id,
-            (select p.display_name
+            (select max(p.display_name)
                from party_role r
                join participant p on p.id::text = r.filled_by
-              where r.party_id = c.party_id and r.role_key = 'solo'
-            ) as solo_owner_name,
+              where r.party_id = c.party_id
+             having count(*) = 1
+            ) as sole_member_name,
             (select json_agg(json_build_object(
                       'participantId', p.id,
                       'displayName', p.display_name,
@@ -231,6 +239,6 @@ export const listMyChannels = async (participantRef: string): Promise<ChannelSum
     kind: row.kind,
     partyId: row.party_id,
     agents: row.agents ?? [],
-    soloOwnerName: row.solo_owner_name,
+    soleMemberName: row.sole_member_name,
   }))
 }

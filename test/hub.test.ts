@@ -324,20 +324,19 @@ test('메뉴 이름을 지어내지 않는다 — 에이전트 방만 이름을 
   after.close()
 })
 
-// ── 솔로 파티의 이름 — 주관자 확정 (2026-08-24) ────────────────────────
+// ── 한 사람 파티의 이름 — 주관자 확정 (2026-08-24) ─────────────────────
 //
-// *"솔로 파티는 사용자 닉네임이 기본값, guild에서 파티로 등록하면 변경가능"*
-// 여기서 고정하는 것은 **앞부분**이다. 뒷부분(길드가 바꾼다)은 길드가 society에
-// 엔티티로 선 뒤에 온다.
+// *"솔로 파티는 사용자 닉네임이 기본값"* · ***"솔로는 1명 파티이고 구분 불필요"***
+// 그래서 `role_key='solo'`가 아니라 **인원**으로 판정한다.
 
-test('솔로 파티의 메뉴 이름이 내 닉네임이다', async () => {
+test('한 사람 파티의 메뉴 이름이 그 사람 닉네임이다', async () => {
   // 등록과 동시에 자동으로 선 파티다 — 아무도 이름을 적지 않았는데 이름이 있어야 한다
   const client = await connect(alice.token)
   const menu = await client.next('slime.channel.list')
   const channels = dataOf(menu)['channels'] as { channelId: string; kind: string; label?: string }[]
 
-  const solo = channels.filter((channel) => channel.kind === 'C1' && channel.label === 'alice')
-  assert.equal(solo.length, 1, '솔로 파티가 닉네임으로 불리지 않는다')
+  const mine = channels.filter((channel) => channel.kind === 'C1' && channel.label === 'alice')
+  assert.equal(mine.length, 1, '한 사람 파티가 닉네임으로 불리지 않는다')
   client.close()
 })
 
@@ -367,7 +366,7 @@ test('닉네임을 고치면 파티 이름이 따라간다 — 복사가 아니�
   ])
 })
 
-test('솔로 파티에 에이전트가 들어와도 그 방은 내 방이다', async () => {
+test('한 사람 파티에 에이전트가 들어와도 그 방은 내 방이다', async () => {
   const menu0 = await (async () => {
     const c = await connect(alice.token)
     const m = await c.next('slime.channel.list')
@@ -405,14 +404,24 @@ test('솔로 파티에 에이전트가 들어와도 그 방은 내 방이다', a
   client.close()
 })
 
-test('여러 사람의 파티는 아직 이름이 없다 — 길드가 서기 전이다', async () => {
+test('두 사람이 찬 파티는 아직 이름이 없다 — 길드가 서기 전이다', async () => {
   const created = (
     await app.inject({
       method: 'POST',
       url: '/parties',
       payload: { roles: ['cook', 'photographer'] },
     })
-  ).json() as { channelId: string }
+  ).json() as { partyId: string; channelId: string }
+  await pool.query('update party_role set filled_by = $1 where party_id = $2 and role_key = $3', [
+    alice.participantId,
+    created.partyId,
+    'cook',
+  ])
+  await pool.query('update party_role set filled_by = $1 where party_id = $2 and role_key = $3', [
+    bob.participantId,
+    created.partyId,
+    'photographer',
+  ])
   await app.inject({
     method: 'POST',
     url: `/channels/${created.channelId}/members`,
@@ -426,5 +435,36 @@ test('여러 사람의 파티는 아직 이름이 없다 — 길드가 서기 �
   const party = channels.find((channel) => channel.channelId === created.channelId)
 
   assert.equal(party?.label, undefined, '이름을 지어냈다 — 정하는 것은 길드다')
+  client.close()
+})
+
+test('다인 파티라도 찬 사람이 하나면 그 사람 이름이다 — 구분을 두지 않는다', async () => {
+  // **`role_key='solo'`로 판정하면 이 경우가 이름 없이 남는다.** 인원으로 판정하면
+  // 같은 규칙 하나가 둘 다 답한다 — *"솔로는 1명 파티이고 구분 불필요"*가 이 뜻이다
+  const created = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: ['cook', 'photographer'] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  await pool.query('update party_role set filled_by = $1 where party_id = $2 and role_key = $3', [
+    alice.participantId,
+    created.partyId,
+    'cook',
+  ])
+  await app.inject({
+    method: 'POST',
+    url: `/channels/${created.channelId}/members`,
+    headers: alice.auth,
+    payload: {},
+  })
+
+  const client = await connect(alice.token)
+  const menu = await client.next('slime.channel.list')
+  const channels = dataOf(menu)['channels'] as { channelId: string; label?: string }[]
+  const party = channels.find((channel) => channel.channelId === created.channelId)
+
+  assert.equal(party?.label, 'alice', '한 사람만 찬 다인 파티가 이름 없이 남았다')
   client.close()
 })
