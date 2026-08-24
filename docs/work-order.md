@@ -1693,3 +1693,66 @@ ANS 등재 (2026-08-20)                  mentor.knowledge.v1 · ethos.decision.v
 ### ①이 먼저인 이유
 
 **이름은 지금 바꿔도 아무것도 깨지지 않는다** — 고정 목록의 키를 함께 바꾸면 된다. **②를 결정한 뒤로 미루면 그때 두 가지를 한꺼번에 바꾸게 되고, 틀렸을 때 어느 쪽인지 모른다.**
+
+---
+
+## IR-12 업무지시 — **`agentRef`의 정체가 둘이다. `consume`이 깨진다** (2026-08-20)
+
+> **총괄이 실제로 부르는 값을 따라가 확인했다.** 코드가 있는데 계약이 갈린 자리다 — `§48`·`§51`과 같은 계열이다.
+
+### 실측 — 두 자리가 서로 다른 것을 `agentRef`라 부른다
+
+```
+registerPrice(agentRef, …)      directory.ts:151   select kind from participant where id = $1
+                                                     ← agentRef는 participant.id (UUID)다
+
+registeredPrice(client, agentRef, mode)   ledger.ts:213
+   select … from agent_price p
+     join participant a on a.id = p.agent_ref and a.kind = 'agent'
+    where p.agent_ref = $1 …
+                                                     ← 여기도 UUID로 비교한다
+
+ethos a2a.service.ts:152
+   function agentRef() { return process.env.SOCIETY_AGENT_REF ?? ANS_NAME }
+   agent-card.controller.ts:19   ANS_NAME = 'ethos.decision.v1'
+                                                     ← ethos가 보내는 것은 ANS 이름 문자열이다
+```
+
+**ethos는 `'ethos.decision.v1'`을 보내고, society는 그 값을 `participant.id`(UUID)로 비교한다.** `agent_price.agent_ref`가 `uuid` 컬럼이므로 **UUID 형식이 아닌 문자열이 오면 Postgres가 `invalid input syntax for type uuid`를 던진다** — `registeredPrice`의 `if (!price) throw … 409`(지어내지 않고 거절)에 닿기도 전에 죽는다.
+
+### society 자신의 시험이 왜 못 잡았나
+
+`test/registry.test.ts:558·564`가 `agentRef: agent.id`로 부른다 — **처음부터 UUID로 시험했다.** ethos가 실제로 보내는 값(ANS 이름)으로 부른 시험이 없다.
+
+### 왜 지금 드러나는가 — 사슬이 방금 이어졌다
+
+**어제까지는 이 경로가 안 불렸다.** ethos `IR-9 ①`이 방금 `agentRef()`를 실제로 채워 보내기 시작했다(society `023` 가격표가 서면서 열렸다 — [§47.5 기록](https://github.com/hs9147/chofam/blob/main/docs/work-orders.md)). **둘 다 각자 옳게 진행했는데, 이어지는 순간 형이 갈린다.**
+
+### 고칠 곳은 하나 — `registeredPrice`의 조회를 `ans_name`으로
+
+**참여자 표에 이미 둘 다 있다** — `directory.ts:57`의 `ans_name`. `agent_price` 스키마(참여자 UUID 참조)는 바꾸지 않는다. **바뀌는 것은 조회 조인 하나다.**
+
+```diff
+- select p.unit_price from agent_price p
+-   join participant a on a.id = p.agent_ref and a.kind = 'agent'
+-  where p.agent_ref = $1 and p.mode = $2
++ select p.unit_price from agent_price p
++   join participant a on a.id = p.agent_ref and a.kind = 'agent'
++  where a.ans_name = $1 and p.mode = $2
+```
+
+**등재(`registerPrice`, `PUT /agents/:agentRef/prices/:mode`)는 그대로 UUID로 남긴다** — 운영자는 Directory 목록에서 UUID를 안다. **부르는 쪽(ethos)만 자기 ANS 이름밖에 모른다** — 그것이 `agentRef()`의 주석이 이미 적어 둔 전제다.
+
+### 할 것
+
+| # | | 완료 기준 |
+|---|---|---|
+| **①** | **`registeredPrice`를 `ans_name`으로 조회하게 고친다** | `agentRef: 'ethos.decision.v1'` (또는 `*.chofam.ans`)로 부른 시험이 통과한다 |
+| ② | **시험을 하나 더한다 — ANS 이름으로 부르는 경로** | UUID로 부르는 시험만 있던 것을 §15.3대로 다시 확인했다 |
+| ③ | **[IR-11의 이름 이관](#ir-11-업무지시--이름이-둘인-자리가-열렸다-2026-08-20)과 순서를 맞춘다** | `ROUTES`·`CONSULT_SHAPES`를 등재 이름으로 옮기는 것과 **같은 라운드에** — 둘 다 "어느 이름을 쓰는가"의 문제라 따로 하면 두 번 흔들린다 |
+
+### `SESSION_COST` 삭제는 더 미룬다 — **이 결함이 이유를 하나 더한다**
+
+**지우면 안 되는 이유가 하나 더 생겼다.** ①을 고치기 전에는 **에이전트로 불린 몫이 society 원장에서 전부 500으로 죽는다.** `SESSION_COST`가 아직 살아 있다는 것이 지금 유일한 안전판이다 — ethos가 society를 호출하다 죽으면, **최소한 로컬 경로(자체 앱)는 여전히 그 상수로 돈다.**
+
+> **①을 먼저 고치고, 되는 것을 확인한 뒤에 삭제한다.** 순서를 지키지 않으면 **차감이 끊기는 게 아니라 에러가 난다** — 그것이 더 나쁘다.
