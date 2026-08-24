@@ -32,7 +32,12 @@ openssl rand -base64 32   # PEPPER는 URL에 들어가지 않으므로 표준 ba
 ## 2. `PEPPER`를 KMS로 감싼다 (`K-4`)
 
 ```bash
-# 호스트에서 돈다 — 개발 의존성(tsx)이 필요하므로 컨테이너 안이 아니다
+# 호스트에서 돈다 — 개발 의존성(tsx)이 필요하므로 컨테이너 안이 아니다.
+# 처음 세우는 호스트라면 pnpm이 먼저 ERR_PNPM_IGNORED_BUILDS로 막힌다 — pnpm
+# 신버전의 빌드 스크립트 승인 게이트다(Dockerfile이 --ignore-scripts로 우회하는
+# 그 자리이고, 호스트 쪽 실행 경로는 그것을 거치지 않는다).
+pnpm install --ignore-scripts
+
 KMS_KEY_NAME=projects/<프로젝트>/locations/<위치>/keyRings/<링>/cryptoKeys/<키> \
 PEPPER=<지금 쓰는 값> \
 pnpm kms-wrap
@@ -47,7 +52,17 @@ pnpm kms-wrap
 | 어디서 도나 | 자격 |
 |---|---|
 | GCE·GKE | 인스턴스의 서비스 계정에 `roles/cloudkms.cryptoKeyDecrypter` |
-| 개발자 호스트 | ADC를 마운트한다 — `docker-compose.override.yml`(커밋하지 않는다, `.gitignore`에 있다) |
+| 개발자 호스트 | ADC를 마운트한다 — `docker-compose.override.yml`(커밋하지 않는다, `.gitignore`에 있다), 내용은 아래 |
+
+```yaml
+# docker-compose.override.yml — 개발자 ADC 마운트, 커밋하지 않는다
+services:
+  api:
+    volumes:
+      - ${HOME}/.config/gcloud/application_default_credentials.json:/run/secrets/gcp.json:ro
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp.json
+```
 
 ## 3. `.env`
 
@@ -130,13 +145,34 @@ docker compose exec api node -e \
 
 **Dex(`INFRA-5`)가 서 있으면** 그곳에서 받은 토큰의 `sub`를 `OPERATOR_SUBJECTS`에 넣고 그 토큰을 쓴다.
 
-**아직 없으면** 자체 서명 발급자로 검증한다. `pnpm rehearsal`이 그 발급자를 세워 두고 도는 스크립트이므로, **검증만 필요하면 그것이 가장 짧은 길이다.**
+**아직 없으면** 자체 서명 발급자로 검증한다 — 다만 **`pnpm rehearsal`은 이 배포에서 돌리지 않는다.** 아래에 이유와 대신 할 것이 있다.
+
+> ⛔ **`docker compose exec api node dist/bin/rehearsal.js`는 배포된 컨테이너에서 실패한다.** `INFRA-14`(2026-08-21)에서 실측했다 — `① … Task 왕복 — Directory에 연결되지 않은 신원이다`로 전부 떨어졌다.
+>
+> **원인은 프로세스가 둘이라는 것이다.** `rehearsal.ts`가 `docker compose exec`로 여는 것은 **컨테이너 안의 새 Node 프로세스**이고, 그 프로세스가 `process.env['OIDC_ISSUER']`를 자기 로컬 mock 발급자로 덮어써도 그건 **자기 자신의 환경**일 뿐이다. **3000번 포트에서 실제로 요청을 받는 것은 이미 떠 있는 메인 서버 프로세스(PID 1)**이고, 그 프로세스는 여전히 `.env`의 진짜 `OIDC_ISSUER`만 신뢰한다 — 리허설이 세운 mock 발급자의 키를 메인 서버는 알 길이 없다.
+>
+> `rehearsal.ts`의 `json()`이 `app.inject()`(Fastify 인메모리)를 쓰므로 겉보기엔 실제 서버를 안 거치는 것 같지만, **`buildServer()`가 만드는 것은 그 프로세스 안의 또 다른 서버 인스턴스**이고 배포된 메인 서버와는 별개다. 두 서버가 **같은 DB**에는 붙지만 **서로의 발급자 설정은 모른다** — `pnpm rehearsal`은 **로컬 개발**(서버를 아예 안 띄우고 이 스크립트 하나가 서버 역할까지 겸하는 상황)을 전제로 설계됐고, 이미 떠 있는 배포 컨테이너에 대고 돌리는 용도가 아니다.
+
+**직접 확인한다** — 운영자 토큰으로 참여자를 등록하고 솔로 파티가 함께 섰는지 본다.
 
 ```bash
-docker compose exec api node dist/bin/rehearsal.js
+# 운영자 토큰은 실제 발급자(.env의 OIDC_ISSUER)가 서명한 것이어야 한다.
+# chofam 발급자라면: cd <chofam>/functions && node scripts/kms-sign-token.js <OPERATOR_SUBJECTS의 값> society
+TOKEN=<위 토큰>
+
+docker compose exec api node -e "
+fetch('http://127.0.0.1:3000/participants', {
+  method: 'POST',
+  headers: { authorization: 'Bearer $TOKEN', 'content-type': 'application/json' },
+  body: JSON.stringify({ kind: 'person', displayName: '배포 검증' })
+}).then(async r => { console.log(r.status); console.log(await r.text()) })
+"
+
+docker compose exec db psql -U society -d society -c \
+  "select p.id, r.role_key, r.filled_by from party p join party_role r on r.party_id = p.id where r.role_key = 'solo'"
 ```
 
-> 리허설은 **자기 프로세스 안에서 `OIDC_ISSUER`와 `OPERATOR_SUBJECTS`를 덮어 쓴다**(`rehearsal.ts:91,93`) — `.env`의 값은 건드리지 않는다. **①(왕복)~⑤(거부된 이벤트 없음)**까지 보고, **참여자 등록과 솔로 파티 생성이 그 안에 들어 있다.** 상대(afo·mentor·ethos)가 서 있지 않으면 그 항목만 실패로 적고 나머지를 계속한다.
+`POST /participants`가 `201`이고 방금 만든 참여자 id가 `filled_by`에 있으면 통과다.
 
 **직접 확인하려면** 등록 뒤 DB를 본다.
 
@@ -161,5 +197,47 @@ docker compose down -v       # 볼륨까지 지운다 — 데이터가 사라진
 | | |
 |---|---|
 | **백업·복구** | `INFRA-3`이 PG18에서 재실증됐으나 **절차가 이 문서에 없다.** 배포 가이드 쪽에 있다 |
-| **PostgreSQL 18 실측** | 시험 141건과 마이그레이션 23개는 **PG16에서만** 통과했다. compose는 18이고 **그 조합은 이 게이트가 처음 돈다** |
 | **외부 노출** | 포트를 열지 않는다. 공개 경로는 `ADR-1`과 함께 정해진다 |
+
+**PostgreSQL 18 실측은 `INFRA-14`(§8)가 답했다** — 마이그레이션 24개(`ls migrations/*.sql`과 일치, 종전 "23개"는 낡은 수였다)가 빈 PG18 볼륨에서 그대로 적용됐다.
+
+## 8. `INFRA-14` 실행 기록 — 2026-08-21
+
+**빈 볼륨에서 이 문서만 보고 §5까지 갔다.** Mac mini 자체 호스팅.
+
+```bash
+docker compose down -v && rm -f .env docker-compose.override.yml
+```
+
+### 검증
+
+| 절 | 결과 |
+|---|---|
+| §1 마이그레이션 | **24개 적용, `migrations/*.sql` 24개와 일치** — PG18에서 처음 실측했다 |
+| §5① | `select count(*) from schema_migration` = `24` = 파일 수 |
+| §5② | `{"status":"ok","db":true}` |
+| §5③ | **직접 확인**(아래 이유로 리허설 대신) — `POST /participants` → `201`, 같은 트랜잭션에서 솔로 파티 생성 확인 |
+
+### 문서 밖 명령 셋 — 전부 문서에 반영했다
+
+| # | 무엇 | 원인 |
+|---|---|---|
+| ① | `pnpm install --ignore-scripts`를 §2 앞에 먼저 실행 | 처음 세우는 호스트라 `pnpm kms-wrap`이 `ERR_PNPM_IGNORED_BUILDS`로 막혔다. Dockerfile은 우회하는데 호스트 실행 경로는 그렇지 않았다 |
+| ② | `docker-compose.override.yml`을 **직접 지어냄** | §0이 "마운트한다"고만 하고 **내용을 주지 않았다** — mentor 문서(`infra-1-deployment.md`)는 YAML을 그대로 싣는데 이 문서는 없었다 |
+| ③ | **`pnpm rehearsal` 대신 직접 API 호출** | 문서가 "가장 짧은 길"이라 지목한 그 명령이 **배포된 컨테이너에서 구조적으로 실패한다** — 위 §5③ 각주에 원인을 남겼다. `Directory에 연결되지 않은 신원이다`로 전부 떨어지는 것을 실측했다 |
+
+> **③이 가장 크다.** 문서가 권장한 검증 경로 자체가 이 배포 형태에서 작동하지 않는다는 것을 이 게이트가 찾았다 — mentor의 "아는 사람만 통과"·afo의 "만드는 절차가 없다"와 다른 세 번째 유형이다: **권장한 방법이 이 배포 형태와 안 맞는다.**
+
+**셋 다 §2·§5③에 반영했다.** 재실행은 고친 문서로 돈다.
+
+### 2회차 — **문서 밖 명령 0개. 합격**
+
+고친 문서로 빈 볼륨에서 다시 돌았다.
+
+| 1회차에 걸린 것 | 2회차 |
+|---|---|
+| ① `pnpm install --ignore-scripts` | §2에 먼저 적혀 있다 |
+| ② override.yml 직접 지어냄 | §0의 YAML을 그대로 붙였다 |
+| ③ 리허설이 실패 | §5③의 직접 확인 명령을 그대로 썼다 — `201`, `filled_by`가 그 id와 일치 |
+
+검증도 1회차와 같았다 — 마이그레이션 `24=24` · `{"status":"ok","db":true}` · 참여자 등록 시 솔로 파티 동반.
