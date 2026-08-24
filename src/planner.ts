@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module'
 import type { ChannelSummary } from './messaging.js'
+import { getParty } from './party.js'
+import { buildTransitionIntents } from './ui-intent.js'
 
 /**
  * 계획 산출 — slime `core`를 부른다 (`ADR-1` 안 A).
@@ -59,24 +61,75 @@ const EMPTY_POLICY = JSON.stringify({ gateVersion: 'society/none', rules: [] })
 /**
  * 그 채널의 계획 하나.
  *
- * **`ui-intent.ts`를 아직 쓰지 않는다.** society의 `UiIntentProposal`은 slime의
- * `IntentProposal`과 **공통 필드가 하나도 없다** — 필드 이름을 문서에서 추측해 지은
- * 타입이고 `ui-intent.ts`가 그 사실을 스스로 적어 뒀다(*"출시 표면에 연결하기 전에
- * 계약과 대조해야 한다"*). **변환을 여기서 지어내면 `agentRef`가 갈렸던 자리가 한 번 더 난다.**
+ * **파티 채널이면 전이 명령이 조각으로 들어간다** — `ui-intent.ts`의 `F6`.
  *
- * 그래서 지금 싣는 것은 **채널이 확실히 아는 사실**뿐이다 — 그 방이 무엇인가.
- * 전이 명령을 옮기는 것은 **계약 대조를 마친 뒤**다.
+ * **`UiIntentProposal`을 그대로 보내지 않고 변환한다.** 그 타입은 society의 REST 소비자를
+ * 위한 것이고(`action.href`로 실제 전이를 구동한다 — 시험이 그것을 쓴다), 계약의
+ * `semanticComponents`는 **화면에 그릴 조각**이다. **둘은 다른 일을 하므로 둘 다 남는다.**
  *
- * **이름을 싣지 않는다.** 계약의 `semanticComponents[]`는
- * `role`·`contentRef`·`actions`·`risk`·`privacy`만 허용하고(`additionalProperties: false`)
- * **사람이 읽을 이름 칸이 없다** — Kotlin 내부 타입에는 `label`이 있지만 그것은
- * **Hub가 채우는 자리**다. 계약 밖으로 나가지 않는다.
+ * **한글 이름은 `actionLabels`로 따로 간다.** 계약의 `semanticComponents[]`는
+ * `additionalProperties: false`라 **이름 칸이 없다** — Kotlin 타입의 `label`은
+ * **Hub가 채우는 자리**이고, `AgentFusion`이 `sourceAgent`를 채우는 것과 같은 계열이다.
+ * **제출된 것과 Hub가 붙인 것을 섞지 않는다** — 섞으면 감사에서 가릴 수 없다.
  *
  * @returns `contracts/ui-plan.schema.json` 형식. `core`가 없거나 막히면 `null`
  */
-export const planForChannel = (channel: ChannelSummary): unknown => {
+export const planForChannel = async (channel: ChannelSummary): Promise<unknown> => {
   const slime = core()
   if (slime === null) return null
+
+  // 그 방이 무엇인가 — 파티가 없는 방에도 이것 하나는 있다
+  const components: Record<string, unknown>[] = [
+    {
+      role: 'channel',
+      contentRef: `artifact://society/channel/${channel.channelId}`,
+      // **계약이 둘을 필수로 둔다.** 채널 자체는 금액도 자산도 담지 않는다
+      risk: 'low',
+      privacy: 'personal',
+    },
+  ]
+  // **행동 이름은 `role`별로 모은다.** 플래너가 `actions`마다 버튼 조각을 만들면서
+  // `actionLabels[action]`을 그 버튼의 이름으로 쓴다 — 없으면 **행동 ID가 그대로 보인다**
+  const actionLabels: Record<string, Record<string, string>> = {}
+  let requiresConfirmation = false
+
+  if (channel.partyId !== null) {
+    const party = await getParty(channel.partyId)
+
+    // **`semanticRole`별로 묶는다.** 위험도가 그 단위로 갈리기 때문이다 —
+    // 전이마다 조각을 따로 두면 저위험 전이도 고위험 조각에 섞여 그렇게 그려지고,
+    // 전부를 한 조각에 담으면 반대로 고위험이 낮게 그려진다
+    const grouped = new Map<string, { actions: string[]; labels: Record<string, string>; risk: string }>()
+    for (const intent of buildTransitionIntents(party)) {
+      const to = intent.action.body['to']
+      if (typeof to !== 'string') continue
+      // `adaptationCeiling: verified`가 곧 고위험이다 — 표현 변형을 막는 그 값이
+      // 계약에서는 `risk`로 나타난다
+      const verified = intent.adaptationCeiling === 'verified'
+      if (verified) requiresConfirmation = true
+
+      const group = grouped.get(intent.semanticRole) ?? {
+        actions: [],
+        labels: {},
+        risk: verified ? 'high' : 'low',
+      }
+      group.actions.push(to)
+      group.labels[to] = intent.label
+      grouped.set(intent.semanticRole, group)
+    }
+
+    for (const [role, group] of grouped) {
+      components.push({
+        role,
+        contentRef: `artifact://society/party/${party.id}/transitions`,
+        // 렌더러가 되돌려 보낼 행동 ID들. **실행 경로는 아직 없다** — 아래 참조
+        actions: group.actions,
+        risk: group.risk,
+        privacy: 'personal',
+      })
+      actionLabels[role] = group.labels
+    }
+  }
 
   const request = {
     taskId: channel.channelId,
@@ -87,7 +140,6 @@ export const planForChannel = (channel: ChannelSummary): unknown => {
     snapshotRef: `snapshot://society/channel/${channel.channelId}`,
     // **계약 형식이다** — slime `contracts/ui-intent-proposal.schema.json`.
     // Kotlin 내부 타입(`IntentProposal`)과 모양이 다르고, **보내는 쪽은 계약을 따른다.**
-    // `agent`가 객체이고, 조각이 `semanticComponents`이며, `risk`·`privacy`가 필수다
     proposal: {
       specVersion: 'slime.ui-intent/1.0',
       proposalId: `society-${channel.channelId}`,
@@ -101,16 +153,13 @@ export const planForChannel = (channel: ChannelSummary): unknown => {
       // 관측이 아니라 society가 소유한 사실이므로 추정이 섞이지 않는다
       confidence: 1,
       expiresAt: '2099-01-01T00:00:00Z',
-      semanticComponents: [
-        {
-          role: 'channel',
-          contentRef: `artifact://society/channel/${channel.channelId}`,
-          // **계약이 둘을 필수로 둔다.** 채널 목록은 금액도 자산도 담지 않는다
-          risk: 'low',
-          privacy: 'personal',
-        },
-      ],
+      semanticComponents: components,
+      // 고위험 전이가 하나라도 있으면 확인을 요구한다 — `D-9`가 그 자리다
+      ...(requiresConfirmation ? { constraints: { requiresConfirmation: true } } : {}),
     },
+    // **제안 밖이다.** 계약에 이름 칸이 없어 Hub가 붙이는 값으로 나른다.
+    // 모양은 `{ role: { actionId: 이름 } }`
+    actionLabels,
     // **기기는 아직 기본값이다.** 렌더러가 `DeviceView`를 보내면 그때 정확해진다
     target: { deviceRef: 'device:web', surface: 'web' },
   }

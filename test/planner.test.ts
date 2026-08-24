@@ -80,3 +80,61 @@ test('채널을 고르면 계획이 온다 — 그리고 메시지보다 먼저�
   assert.equal(plan['taskId'], channelId)
   assert.ok(typeof plan['planId'] === 'string' && plan['planId'].length > 0)
 })
+
+test('파티 채널이면 전이 버튼이 한글 이름으로 나온다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  await app.inject({
+    method: 'POST',
+    url: `/channels/${party.channelId}/members`,
+    headers: alice.auth,
+    payload: {},
+  })
+
+  const socket = new WebSocket(`${origin}/channel`, ['bearer', alice.token])
+  const seen: { type: string; data: unknown }[] = []
+  socket.addEventListener('message', (event: { data: unknown }) => {
+    const envelope = decodeEnvelope(String(event.data))
+    if (envelope !== null) seen.push({ type: envelope.type, data: envelope.data })
+  })
+  await new Promise<void>((resolve) => socket.addEventListener('open', () => resolve()))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  socket.send(
+    encodeEnvelope({
+      id: 'p2',
+      type: 'slime.channel.select',
+      source: 'test',
+      data: { channelId: party.channelId },
+    }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  socket.close()
+
+  const plan = seen.find((e) => e.type === 'slime.ui-plan')?.data as Record<string, unknown>
+  assert.ok(plan !== undefined, '계획이 오지 않았다')
+
+  const components = plan['components'] as {
+    componentId: string
+    pattern: string
+    accessibility?: { name?: string }
+  }[]
+  const buttons = components.filter((c) => c.pattern === 'SemanticAction')
+
+  // `Draft`에서 갈 수 있는 곳은 `Recruiting`·`Cancelled` 둘이다
+  assert.equal(buttons.length, 2, `버튼이 둘이 아니다: ${buttons.map((b) => b.componentId).join(', ')}`)
+
+  // **이름이 행동 ID가 아니라 사람의 말이어야 한다.** `actionLabels`가 그것을 나르고,
+  // 그것이 없으면 화면에 `Recruiting`이라는 영어 상태명이 그대로 뜬다
+  const names = buttons.map((b) => b.accessibility?.name).sort()
+  assert.deepEqual(names, ['모집 시작', '파티 철회'].sort())
+})
