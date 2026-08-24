@@ -1,8 +1,8 @@
 # Hub — 디바이스가 붙는 자리 (`ADR-1` 안 A)
 
 > **총괄 지시:** [`work-orders.md` §56](https://github.com/hs9147/chofam/blob/main/docs/work-orders.md)
-> **구현:** `src/hub.ts` · **시험:** `test/hub.test.ts` (20건)
-> **기준일:** 2026-08-24 — 실측 **164 / 164 통과**
+> **구현:** `src/hub.ts` · `src/planner.ts` · **시험:** `test/hub.test.ts` · `test/planner.test.ts`
+> **기준일:** 2026-08-24 — 실측 **166건 · 실패 0**
 
 ---
 
@@ -113,24 +113,46 @@ CloudEvents 1.0 구조화 모드다. 확장 속성 이름은 CloudEvents가 소�
 
 ---
 
-## 5. 아직 여기 없는 것 — **계획 산출**
+## 5. 계획 산출 — **`core`를 부른다** (2026-08-24)
 
-**`VariantPlanner`·`PolicyEngine`은 slime `core`에 있고, `core`는 지금 JS 라이브러리로 나오지 않는다.**
+**계획을 여기서 만들지 않는다.** `VariantPlanner`가 만들고 `src/planner.ts`는
+**재료를 모아 넘기고 결과를 받을** 뿐이다 — 그래야 **계획을 내는 곳이 하나로 남는다.**
+society가 TypeScript로 다시 구현하면 그 순간 둘은 갈린다(`agentRef`가 갈렸던 자리).
 
-| | |
+### 5.1 실측 — 수직이 뚫렸다
+
+```
+받은 봉투: slime.channel.list, slime.ui-plan, slime.channel.messages
+계획 도착 — planId: up-society-<channelId>-web · modality: visual
+```
+
+**계획이 메시지보다 먼저 간다.** 렌더러는 계획이 와야 그리고 메시지는 그 위에 얹힌다 —
+순서가 뒤집히면 **화면이 한 번 비었다가 채워진다.** 시험이 그 순서를 고정한다.
+
+### 5.2 `core`가 없으면 계획 없이 돈다
+
+`SLIME_CORE_PATH`가 없으면 **Hub는 그대로 뜨고 계획만 안 나간다.**
+afo가 `web` 없이 A2A만 세운 것과 같은 판단이다(`INFRA-13`) — **있던 것이 새 의존을
+요구하게 되면 배포가 조용히 깨진다.**
+
+**시험이 둘이고 조건이 서로 반대다** — `core`가 없으면 *"계획이 오지 않는다"*를,
+있으면 *"계획이 온다"*를 본다. **건너뛴 것은 통과로 적지 않는다**(`t.skip`).
+
+### 5.3 아직 싣지 않은 것 셋 — **지어내지 않았다**
+
+| | 왜 |
 |---|---|
-| `@JsExport` | **0건** |
-| `js(IR)` 선언 | `nodejs()`만 — **`binaries.library()`가 없다** |
-| `core/build.gradle.kts` 주석 | *"웹 로컬 정책 게이트의 **이식성 실증** 타깃"* |
+| **정책** | 빈 규칙 표로도 계획이 난다(실측). 정본은 slime(`hub-dev/policy.yaml`)이고 **society가 사본을 지니면 정책이 두 곳에서 갈린다** |
+| **`DeviceView`** | 기본값 `device:web`/`web`. **렌더러가 보내면 그때 정확해진다** |
+| **`ui-intent.ts`의 전이 명령** | 아래 |
 
-`renderer-web`이 `core`를 쓰는 것은 **Gradle 안에서 Kotlin/JS끼리**다.
-Node·TypeScript에서 `import`하는 것과 다른 일이고, 그쪽은 열려 있지 않다.
-
-**여기서 계획을 다시 구현하지 않았다.** 그러면 계획을 내는 곳이 둘이 되고,
-**그 순간 둘은 갈린다** — `agentRef`가 society와 ethos 사이에서 갈렸던 것과 같은 자리다.
-
-→ **slime 몫으로 올린다**(총괄 §58): `core`에 `@JsExport` + `binaries.library()`.
-그것이 서면 이 파일에 계획 단계가 붙는다. **전송·인증·영속화·격리는 그 전에도 그대로 쓴다.**
+> ⚠️ **society의 `UiIntentProposal`은 slime의 `IntentProposal`과 공통 필드가 하나도 없다.**
+> `ui-intent.ts`가 그 사실을 스스로 적어 뒀다 — *"필드 이름은 저장소 내 문서에서 확인된
+> 것만 썼다 … **출시 표면에 연결하기 전에 계약과 대조해야 한다.**"*
+>
+> **변환을 여기서 지어내면 `§52`가 한 번 더 난다.** 그래서 지금 싣는 것은 **채널이
+> 확실히 아는 사실**뿐이다 — 그 방이 무엇이고 무엇으로 불리는가.
+> **전이 명령을 옮기는 것은 계약 대조를 마친 뒤다.**
 
 ---
 

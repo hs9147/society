@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import type { WebSocket } from '@fastify/websocket'
 import { resolveActor } from './auth.js'
 import { DomainError } from './errors.js'
+import { planForChannel } from './planner.js'
 import {
   type ChannelSummary,
   type Message,
@@ -282,6 +283,22 @@ export const attachHub = (app: FastifyInstance): void => {
 
             if (envelope.type === 'slime.channel.select') {
               connection.channelId = channelId
+
+              // **계획을 메시지보다 먼저 보낸다.** 렌더러는 계획이 와야 그리고 메시지는
+              // 그 위에 얹힌다 — 순서가 뒤집히면 화면이 한 번 비었다가 채워진다
+              const summary = (await myChannels()).find((c) => c.channelId === channelId)
+              const plan = summary === undefined ? null : planForChannel(summary, labelOf(summary))
+              // **`core`가 없으면 계획이 없다.** 그래도 채널은 열린다(`INFRA-13`의 판단)
+              if (plan !== null) {
+                push({
+                  id: nextId('plan'),
+                  type: 'slime.ui-plan',
+                  source: 'hub.society',
+                  taskId: channelId,
+                  data: plan,
+                })
+              }
+
               // **끊겼다 붙은 자리부터 준다.** `after`가 없으면 처음부터다 —
               // 처음 여는 것과 이어 붙는 것이 같은 봉투 하나로 처리된다
               const after = typeof data['after'] === 'number' ? data['after'] : 0

@@ -569,3 +569,30 @@ test('빈 이름은 받지 않는다 — 지우는 경로를 두지 않았다', 
   })
   assert.equal(empty.statusCode, 400)
 })
+
+// ── 계획 산출 — slime `core`를 부른다 (`ADR-1` 안 A) ────────────────────
+//
+// **`SLIME_CORE_PATH`가 없으면 계획이 없다.** 그래도 채널은 열린다 —
+// afo가 `web` 없이 A2A만 세운 것과 같은 판단이다(`INFRA-13`).
+
+test('core가 없으면 계획 없이 채널이 열린다', async (t) => {
+  // **`core`가 있으면 이 시험은 뒤집힌다** — 그때는 계획이 오는 것이 맞고,
+  // `test/planner.test.ts`가 그쪽을 본다. 둘은 짝이고 조건이 서로 반대다
+  if (process.env['SLIME_CORE_PATH'] !== undefined && process.env['SLIME_CORE_PATH'] !== '') {
+    t.skip('SLIME_CORE_PATH 있음 — 계획이 오는 쪽은 planner.test.ts가 본다')
+    return
+  }
+  const channelId = await openChannelFor(alice)
+
+  const client = await connect(alice.token)
+  await client.next('slime.channel.list')
+  client.send(outgoing('slime.channel.select', { channelId }))
+  await client.next('slime.channel.messages')
+
+  const planned = await Promise.race([
+    client.next('slime.ui-plan').then(() => true),
+    new Promise<false>((resolve) => setTimeout(() => resolve(false), 300)),
+  ])
+  assert.equal(planned, false, 'core 없이 계획이 나왔다')
+  client.close()
+})
