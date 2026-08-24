@@ -84,7 +84,7 @@ CloudEvents 1.0 구조화 모드다. 확장 속성 이름은 CloudEvents가 소�
 | 방향 | `type` | `data` |
 |---|---|---|
 | → 기기 | `slime.channel.list` | `{ channels: [{ channelId, kind, label? }] }` |
-| 기기 → | `slime.channel.select` | `{ channelId, after? }` |
+| 기기 → | `slime.channel.select` | `{ channelId, after?, deviceRef?, surface? }` — §5.9 |
 | → 기기 | `slime.channel.messages` | `{ channelId, after, messages: [...] }` |
 | 양방향 | `slime.channel.message` | `{ channelId, message \| body }` |
 | → 기기 | `slime.channel.error` | `{ about, message }` |
@@ -185,9 +185,12 @@ afo가 `web` 없이 A2A만 세운 것과 같은 판단이다(`INFRA-13`) — **�
 반대로 고위험이 낮게 그려진다. `adaptationCeiling: verified`가 곧 `risk: high`이고,
 그런 전이가 하나라도 있으면 `constraints.requiresConfirmation`을 세운다(`D-9`).
 
-**이름은 `actionLabels`로 제안 밖에 나간다.** §5.4가 적은 대로 계약 안에는 자리가 없다 —
-`{ role: { actionId: 이름 } }` 모양으로 `PlanRequest`의 형제 자리에 싣고,
-플래너가 버튼마다 그것을 이름으로 쓴다. **없으면 화면에 `Recruiting`이 그대로 뜬다.**
+**이름은 제안 밖으로 나간다.** §5.4가 적은 대로 계약 안에는 자리가 없다 —
+`PlanRequest`의 형제 자리에 싣고 플래너가 버튼마다 그것을 이름으로 쓴다.
+**없으면 화면에 `Recruiting`이 그대로 뜬다.**
+
+> 이 곁길은 처음에 `actionLabels`(행동 이름만)였다가 **§5.8에서 `labels`로 넓어졌다** —
+> 이름·요약·행동 이름이 한 길로 온다.
 
 ```
  - channel                     | Detail         | risk: -
