@@ -51,17 +51,19 @@ type Route = {
  * **방언이 셋이라는 것이 최종 상태다**(5차 답변 Q5-1 + 보론).
  * 세 상대 모두 코드에서 읽어 확인된 형태다.
  */
+// IR-11 ① — 등재 전 임시 이름(`*.chofam.ans`)에서 등재된 ANS 이름으로 옮긴다.
+// `INFRA-11`이 네 이름을 `registered`로 세웠다(2026-08-20).
 const ROUTES: Record<string, Route> = {
   // text parts + params.metadata.skillId. 없으면 INVALID_PARAMS다
-  'mentor.chofam.ans': {
+  'mentor.knowledge.v1': {
     identity: 'service',
     deidentify: true,
     wire: 'text',
     skillIn: 'metadata',
   },
   // parts[].kind가 z.literal('text')다 — data를 보내면 -32600이다
-  'ethos.chofam.ans': { identity: 'delegated', deidentify: false, wire: 'text' },
-  'afo.chofam.ans': { identity: 'delegated', deidentify: false, wire: 'data', skillIn: 'data' },
+  'ethos.decision.v1': { identity: 'delegated', deidentify: false, wire: 'text' },
+  'afo.finance.v1': { identity: 'delegated', deidentify: false, wire: 'data', skillIn: 'data' },
 }
 
 /**

@@ -151,10 +151,12 @@ await json('POST', `/channels/${channelId}/members`, { token })
 
 // 방언이 셋이다(5차 답변 Q5-1 + 보론). skill을 요구하는 상대에는 카드의 skill id를,
 // 구조화 입력을 요구하는 skill에는 최소 유효 입력을 싣는다
+// IR-11 ① — gateway.ts의 ROUTES와 같은 이관이다. 여기 이름이 안 맞으면 ROUTES가
+// 방언을 못 찾고, 그 실패는 "이름이 틀렸다"가 아니라 "신원 규약이 비었다"로 나타난다.
 const CONSULT_SHAPES: Record<string, { skill?: string; input?: Record<string, unknown> }> = {
-  'mentor.chofam.ans': { skill: 'knowledge-query' },
-  'ethos.chofam.ans': {},
-  'afo.chofam.ans': {
+  'mentor.knowledge.v1': { skill: 'knowledge-query' },
+  'ethos.decision.v1': {},
+  'afo.finance.v1': {
     skill: 'settlement-draft',
     input: {
       partyPid: 'REHEARSALREHEARSALREHEARSAL',
@@ -194,7 +196,7 @@ for (const ansName of agents) {
 // 총괄의 세 기준에 society가 더한 항목이다. **리허설이 G1보다 먼저 돌아서**
 // 이것만 실상대에서 확인된 적이 없다(7차 질의서 Q7-1). 재시도로 크레딧이
 // 실제로 나가는 상대는 ethos뿐이므로 ethos로 본다
-const ETHOS = 'ethos.chofam.ans'
+const ETHOS = 'ethos.decision.v1'
 if (agents.includes(ETHOS)) {
   const utterance = '멱등 확인용 발화입니다'
   const send = (): Promise<{ status: number; body: Record<string, unknown> }> =>

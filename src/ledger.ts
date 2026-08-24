@@ -203,6 +203,11 @@ export type ConsumeInput = {
  * **`kind = 'agent'`로 좁힌다.** `agent_price`의 외래 키는 존재만 보므로 사람 id에
  * 붙은 행이 있을 수 있고, **그런 행은 여기서 걸러져 절대 쓰이지 않는다** — 과금은
  * **에이전트로 불린 몫**만이라는 경계(주관자 확정)가 지켜지는 자리다.
+ *
+ * **`agentRef`는 등재된 ANS 이름이지 `participant.id`가 아니다**(`IR-12`). 등재
+ * (`registerPrice`)는 운영자가 Directory 목록에서 아는 UUID로 남지만, 부르는 쪽
+ * (ethos `agentRef()`)은 자기 ANS 이름밖에 모른다 — `a.ans_name = $1`로 조회하는
+ * 이유가 그것이다. 스키마(`agent_price.agent_ref`가 UUID를 참조하는 것)는 그대로다.
  */
 const registeredPrice = async (
   client: PoolClient,
@@ -212,7 +217,7 @@ const registeredPrice = async (
   const { rows } = await client.query<{ unit_price: number }>(
     `select p.unit_price from agent_price p
        join participant a on a.id = p.agent_ref and a.kind = 'agent'
-      where p.agent_ref = $1 and p.mode = $2`,
+      where a.ans_name = $1 and p.mode = $2`,
     [agentRef, mode],
   )
   const price = rows[0]
