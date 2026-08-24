@@ -549,3 +549,77 @@ test('모르는 표면이면 계획이 나가지 않는다', async (t) => {
   const planned = await planForChannel(summary, { deviceRef: 'device:x', surface: 'Web' })
   assert.equal(planned, null)
 })
+
+test('같은 방을 보는 다른 사람의 버튼도 함께 갈린다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const bob = await makeActor(app, `watcher-${Date.now()}`)
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  for (const who of [alice, bob]) {
+    await app.inject({
+      method: 'POST',
+      url: `/channels/${party.channelId}/members`,
+      headers: who.auth,
+      payload: {},
+    })
+  }
+
+  const open = async (who: Actor) => {
+    const socket = new WebSocket(`${origin}/channel`, ['bearer', who.token])
+    const seen: { type: string; data: Record<string, unknown> }[] = []
+    socket.addEventListener('message', (event: { data: unknown }) => {
+      const envelope = decodeEnvelope(String(event.data))
+      if (envelope !== null) {
+        seen.push({ type: envelope.type, data: (envelope.data ?? {}) as Record<string, unknown> })
+      }
+    })
+    await new Promise<void>((resolve) => socket.addEventListener('open', () => resolve()))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    socket.send(
+      encodeEnvelope({
+        id: `s-${who.token.slice(-6)}`,
+        type: 'slime.channel.select',
+        source: 'test',
+        data: { channelId: party.channelId },
+      }),
+    )
+    await waitFor(seen, 'slime.channel.messages')
+    return { socket, seen }
+  }
+
+  const actor = await open(alice)
+  const watcher = await open(bob)
+
+  const plan = actor.seen.find((e) => e.type === 'slime.ui-plan')?.data as {
+    components: { actionId?: string; accessibility?: { name?: string } }[]
+  }
+  const start = plan.components.find((c) => c.accessibility?.name === '모집 시작')?.actionId
+  assert.ok(start !== undefined)
+
+  watcher.seen.length = 0
+  actor.socket.send(
+    encodeEnvelope({ id: 'x1', type: 'slime.user.action', source: 'test', data: { actionId: start } }),
+  )
+  await waitFor(watcher.seen, 'slime.ui-plan')
+  actor.socket.close()
+  watcher.socket.close()
+
+  // **보고 있던 사람의 화면도 사실을 말해야 한다.** 시스템 메시지만 가고 버튼이
+  // 그대로면, 그 사람 화면에는 이미 지나간 «모집 시작»이 남아 있다 —
+  // 눌러 봐야 409로 알게 된다
+  const next = watcher.seen.find((e) => e.type === 'slime.ui-plan')?.data as {
+    components: { accessibility?: { name?: string } }[]
+  }
+  assert.ok(next !== undefined, '보던 사람에게 새 계획이 오지 않았다')
+  const names = next.components.map((c) => c.accessibility?.name)
+  assert.ok(!names.includes('모집 시작'), '보던 사람 화면에 지나간 버튼이 남았다')
+})

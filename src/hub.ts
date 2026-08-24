@@ -165,6 +165,71 @@ const connections = new Set<Connection>()
  * **구독한 연결에만 간다.** 채널을 고르지 않은 연결에 밀면 그 사람이 열지 않은 방의
  * 내용이 그 기기에 도착한다 — 화면에 안 그려도 **이미 건너간 것**이다.
  */
+/**
+ * 그 연결에 계획을 내고 **행동 표를 갈아 끼운다.**
+ *
+ * **둘이 한 몸이다.** 계획만 보내고 표를 안 바꾸면 화면에 없는 버튼이 계속 먹고,
+ * 표만 바꾸면 화면이 낡는다.
+ *
+ * **연결 밖에 둔 이유** — 전이가 나면 **그 방을 보고 있는 사람 전부**의 버튼이 낡는다.
+ * 클로저 안에 있으면 자기 연결밖에 못 갱신한다. `push`와 `myChannels`가 각각
+ * `socket`·`participantId` 하나로 유도되므로 여기로 나올 수 있다.
+ *
+ * **권한을 다시 본다**(§3). `listMyChannels`를 그 연결의 신원으로 다시 부르므로
+ * **방에서 나간 사람에게는 계획이 가지 않는다** — 소켓이 열려 있어도 그렇다.
+ *
+ * **`core`가 없으면 계획이 없다.** 그래도 채널은 열린다(`INFRA-13`의 판단)
+ */
+const pushPlanTo = async (connection: Connection, channelId: string): Promise<void> => {
+  const summary = (await listMyChannels(connection.participantId)).find(
+    (c) => c.channelId === channelId,
+  )
+  const planned =
+    summary === undefined ? null : await planForChannel(summary, connection.device)
+  connection.actions = planned?.actions ?? new Map()
+  if (planned === null) return
+  try {
+    connection.socket.send(
+      encodeEnvelope({
+        id: `plan-${connection.participantId}-${++planCounter}`,
+        type: 'slime.ui-plan',
+        source: 'hub.society',
+        taskId: channelId,
+        data: planned.plan,
+      }),
+    )
+  } catch {
+    // 끊긴 뒤의 전송이다. close 처리기가 정리한다
+  }
+}
+
+let planCounter = 0
+
+/**
+ * 그 방을 열어 둔 **연결 전부**의 계획을 다시 낸다.
+ *
+ * **전이 뒤에 부른다.** 종전에는 낸 사람만 갱신되어, 같은 방을 보던 사람 화면에는
+ * **이미 지나간 버튼이 남았다** — 눌러 봐야 409로 알았다. 시험이 그것을 잡았다.
+ *
+ * **연결마다 따로 낸다.** 계획은 기기마다 다르므로(§5.9) 하나를 지어 돌릴 수 없다 —
+ * 워치와 웹에 같은 계획을 보내면 워치에 버튼이 셋 뜬다.
+ *
+ * **하나가 죽어도 나머지는 간다.** `broadcast`의 규율과 같다.
+ */
+const replanChannel = async (channelId: string): Promise<void> => {
+  await Promise.all(
+    [...connections]
+      .filter((connection) => connection.channelId === channelId)
+      .map(async (connection) => {
+        try {
+          await pushPlanTo(connection, channelId)
+        } catch {
+          // `core`가 한 연결에서 던져도 나머지 화면은 갱신된다
+        }
+      }),
+  )
+}
+
 const broadcast = (channelId: string, envelope: Envelope, except?: Connection): void => {
   const text = encodeEnvelope(envelope)
   for (const connection of connections) {
@@ -265,29 +330,6 @@ export const attachHub = (app: FastifyInstance): void => {
         /** **메뉴는 토큰에서 나온 신원으로만 낸다.** 요청이 가리키게 두면 남의 방이 열린다 */
         const myChannels = async (): Promise<ChannelSummary[]> => listMyChannels(participantId)
 
-        /**
-         * 계획을 내고 **행동 표를 갈아 끼운다.**
-         *
-         * **둘이 한 몸이다.** 계획만 보내고 표를 안 바꾸면 화면에 없는 버튼이 계속 먹고,
-         * 표만 바꾸면 화면이 낡는다. 채널을 고를 때와 전이가 성공한 뒤에 부른다.
-         *
-         * **`core`가 없으면 계획이 없다.** 그래도 채널은 열린다(`INFRA-13`의 판단)
-         */
-        const pushPlan = async (channelId: string): Promise<void> => {
-          const summary = (await myChannels()).find((c) => c.channelId === channelId)
-          const planned =
-            summary === undefined ? null : await planForChannel(summary, connection.device)
-          connection.actions = planned?.actions ?? new Map()
-          if (planned === null) return
-          push({
-            id: nextId('plan'),
-            type: 'slime.ui-plan',
-            source: 'hub.society',
-            taskId: channelId,
-            data: planned.plan,
-          })
-        }
-
         push(menuEnvelope(await myChannels(), nextId('menu')))
 
         socket.on('message', (raw: { toString(): string }) => {
@@ -347,7 +389,7 @@ export const attachHub = (app: FastifyInstance): void => {
 
               // **계획을 메시지보다 먼저 보낸다.** 렌더러는 계획이 와야 그리고 메시지는
               // 그 위에 얹힌다 — 순서가 뒤집히면 화면이 한 번 비었다가 채워진다
-              await pushPlan(channelId)
+              await pushPlanTo(connection, channelId)
 
               // **끊겼다 붙은 자리부터 준다.** `after`가 없으면 처음부터다 —
               // 처음 여는 것과 이어 붙는 것이 같은 봉투 하나로 처리된다
@@ -391,8 +433,10 @@ export const attachHub = (app: FastifyInstance): void => {
                 return
               }
 
-              // 상태가 바뀌었으므로 버튼이 낡았다 — 계획과 행동 표를 함께 갈아 끼운다
-              await pushPlan(channelId)
+              // 상태가 바뀌었으므로 버튼이 낡았다 — **낸 사람만이 아니라 그 방을
+              // 보고 있는 사람 전부**의 것이 낡았다. 낸 사람도 같은 길로 간다:
+              // 경로를 둘로 두면 한쪽만 조용히 낡는다
+              await replanChannel(channelId)
 
               // 전이는 시스템 메시지를 남긴다. **DB에만 남기면 화면은 모른다** —
               // 같은 방을 보고 있는 사람들에게 그것을 민다.
