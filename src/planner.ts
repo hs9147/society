@@ -91,6 +91,39 @@ const policy = (): string => {
   return cachedPolicy
 }
 
+/**
+ * Hub가 붙이는 사람의 말. **계약 밖이다** — `semanticComponents[]`가
+ * `additionalProperties: false`라 이 칸들이 없다.
+ */
+type ComponentLabel = { name: string; summary?: string; actions?: Record<string, string> }
+
+/**
+ * 전이 묶음의 제목.
+ *
+ * **화면 낱말이지 용어가 아니다.** `semanticRole`은 기계가 읽는 값이라
+ * 그대로 두면 화면에 `party.transition`이 제목으로 뜬다.
+ *
+ * **«체결»·«정산»은 이미 `ui-intent.ts`의 `LABEL`에 있는 낱말이다** — 새로 짓지 않았다.
+ * 모르는 역할이 오면 `role`을 그대로 쓴다: **지어낸 이름보다 기계값이 낫다**
+ * (`022_role_label.sql`과 같은 판단).
+ */
+const GROUP_NAME: Record<string, string> = {
+  'party.transition': '다음 단계',
+  'contract.confirm': '체결 확인',
+  'payment.confirm': '정산 확인',
+}
+
+/**
+ * 그 방의 이름 — **메뉴가 쓰는 것과 같은 값이다.**
+ *
+ * 같은 방이 메뉴에서와 화면에서 다르게 불리면 사용자는 두 방으로 읽는다.
+ * 그래서 계산을 한 곳에 두고 `hub.ts`가 여기서 가져다 쓴다.
+ */
+export const labelOf = (channel: ChannelSummary): string | undefined =>
+  channel.title ??
+  channel.soleMemberName ??
+  (channel.agents.length === 1 ? channel.agents[0]?.displayName : undefined)
+
 /** 계획과, 그 계획이 그린 버튼이 무엇을 뜻하는지 */
 export type ChannelPlan = { plan: unknown; actions: Map<string, PartyState> }
 
@@ -117,19 +150,25 @@ export const planForChannel = async (channel: ChannelSummary): Promise<ChannelPl
   const slime = core()
   if (slime === null) return null
 
-  // 그 방이 무엇인가 — 파티가 없는 방에도 이것 하나는 있다
-  const components: Record<string, unknown>[] = [
-    {
+  // **사람이 읽을 말은 `labels`로 따로 간다** — 계약에 그 칸이 없다.
+  // 모양은 `{ role: { name, summary, actions } }`
+  const labels: Record<string, ComponentLabel> = {}
+  const components: Record<string, unknown>[] = []
+
+  // **그 방의 이름을 못 내면 조각도 내지 않는다.** 종전에는 늘 냈고, 그 결과
+  // 화면에 `<h3>channel</h3>`짜리 **빈 상자**가 떴다 — 이름 없는 빈 상자는
+  // 아무것도 말하지 않으면서 자리만 차지한다. 메뉴가 쓰는 그 이름을 그대로 쓴다
+  const channelName = labelOf(channel)
+  if (channelName !== undefined) {
+    components.push({
       role: 'channel',
       contentRef: `artifact://society/channel/${channel.channelId}`,
       // **계약이 둘을 필수로 둔다.** 채널 자체는 금액도 자산도 담지 않는다
       risk: 'low',
       privacy: 'personal',
-    },
-  ]
-  // **행동 이름은 `role`별로 모은다.** 플래너가 `actions`마다 버튼 조각을 만들면서
-  // `actionLabels[action]`을 그 버튼의 이름으로 쓴다 — 없으면 **행동 ID가 그대로 보인다**
-  const actionLabels: Record<string, Record<string, string>> = {}
+    })
+    labels['channel'] = { name: channelName }
+  }
   let requiresConfirmation = false
 
   // **`semanticRole`별로 묶는다.** 위험도가 그 단위로 갈리기 때문이다 —
@@ -176,6 +215,17 @@ export const planForChannel = async (channel: ChannelSummary): Promise<ChannelPl
       grouped.set(intent.semanticRole, group)
     }
 
+    // **역할 충원 상태.** 이 조각이 담을 수 있는 유일한 사실이다 — 아래 참조.
+    // 버튼이 왜 막히는지를 미리 말해 준다(`Recruiting → Contracting`은
+    // 미충원이면 409다)
+    const unfilled = party.roles.filter((role) => role.filledBy === null).length
+    const summary =
+      party.roles.length === 0
+        ? undefined
+        : unfilled === 0
+          ? `역할 ${party.roles.length}자리 전원 충원`
+          : `역할 ${party.roles.length}자리 중 ${unfilled}자리 비어 있음`
+
     for (const [role, group] of grouped) {
       components.push({
         role,
@@ -185,7 +235,11 @@ export const planForChannel = async (channel: ChannelSummary): Promise<ChannelPl
         risk: group.risk,
         privacy: 'personal',
       })
-      actionLabels[role] = group.labels
+      labels[role] = {
+        name: GROUP_NAME[role] ?? role,
+        ...(summary === undefined ? {} : { summary }),
+        actions: group.labels,
+      }
     }
   }
 
@@ -228,9 +282,9 @@ export const planForChannel = async (channel: ChannelSummary): Promise<ChannelPl
       // 고위험 전이가 하나라도 있으면 확인을 요구한다 — `D-9`가 그 자리다
       ...(requiresConfirmation ? { constraints: { requiresConfirmation: true } } : {}),
     },
-    // **제안 밖이다.** 계약에 이름 칸이 없어 Hub가 붙이는 값으로 나른다.
-    // 모양은 `{ role: { actionId: 이름 } }`
-    actionLabels,
+    // **제안 밖이다.** 계약에 사람이 읽을 말이 들어갈 칸이 없어 Hub가 붙이는 값으로
+    // 나른다. 모양은 `{ role: { name, summary, actions } }`
+    labels,
     // **기기는 아직 기본값이다.** 렌더러가 `DeviceView`를 보내면 그때 정확해진다
     target: { deviceRef: 'device:web', surface: 'web' },
   }

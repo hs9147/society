@@ -17,6 +17,24 @@ import { type Actor, ensurePepper, makeActor, startIssuer, stopIssuer } from './
 
 const CORE = process.env['SLIME_CORE_PATH']
 
+/**
+ * 봉투가 올 때까지 기다린다.
+ *
+ * **고정 대기를 쓰지 않는다.** 첫 계획은 `core`(152KB UMD)를 콜드 로드하므로
+ * 다른 요청보다 느리고, 그 한 번 때문에 시험이 간헐적으로 빨개진다 — 실제로 겪었다.
+ */
+const waitFor = async (
+  seen: { type: string }[],
+  type: string,
+  timeoutMs = 5000,
+): Promise<void> => {
+  const until = Date.now() + timeoutMs
+  while (Date.now() < until) {
+    if (seen.some((e) => e.type === type)) return
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
 const app = buildServer()
 let alice: Actor
 let origin: string
@@ -65,7 +83,7 @@ test('채널을 고르면 계획이 온다 — 그리고 메시지보다 먼저�
   socket.send(
     encodeEnvelope({ id: 'p1', type: 'slime.channel.select', source: 'test', data: { channelId } }),
   )
-  await new Promise((resolve) => setTimeout(resolve, 1000))
+  await waitFor(seen, 'slime.channel.messages')
   socket.close()
 
   const planAt = seen.findIndex((e) => e.type === 'slime.ui-plan')
@@ -418,4 +436,64 @@ test('저위험만 있는 화면은 확인을 요구하지 않는다', async (t)
   const decision = (planned.plan as { policyDecision: { verdict: string } }).policyDecision
   // **관문을 아무 데나 세우지 않는다** — 저위험까지 잠그면 확인이 의미를 잃는다
   assert.equal(decision.verdict, 'allow')
+})
+
+test('조각에 사람이 읽을 제목과 내용이 실린다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: {
+        roles: [
+          { key: 'design', label: '도안' },
+          { key: 'build', label: '제작' },
+        ],
+      },
+    })
+  ).json() as { partyId: string; channelId: string }
+
+  const summary = { channelId: party.channelId, partyId: party.partyId, title: null,
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+  const planned = await planForChannel(summary)
+  assert.ok(planned !== null)
+  const components = (planned.plan as {
+    components: { componentId: string; text?: string[]; accessibility?: { name?: string } }[]
+  }).components
+
+  const group = components.find((c) => c.componentId === 'party.transition')
+  assert.ok(group !== undefined, '전이 묶음 조각이 없다')
+  // **`semanticRole`을 그대로 두면 화면에 `party.transition`이 제목으로 뜬다**
+  assert.equal(group.accessibility?.name, '다음 단계')
+  // **속이 빈 상자를 내지 않는다.** 버튼이 왜 막히는지를 이 줄이 말한다
+  assert.deepEqual(group.text, ['역할 2자리 중 2자리 비어 있음'])
+
+  // **이름을 못 내면 조각도 내지 않는다** — 제목 없는 빈 상자는 자리만 차지한다
+  assert.equal(components.find((c) => c.componentId === 'channel'), undefined)
+})
+
+test('방 이름이 있으면 채널 조각이 그 이름으로 나온다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const created = await app.inject({ method: 'POST', url: '/channels', payload: {} })
+  const channelId = created.json().id as string
+  const summary = { channelId, partyId: null, title: '도안 파티',
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+  const planned = await planForChannel(summary)
+  assert.ok(planned !== null)
+
+  const components = (planned.plan as {
+    components: { componentId: string; accessibility?: { name?: string } }[]
+  }).components
+  const channel = components.find((c) => c.componentId === 'channel')
+  assert.ok(channel !== undefined, '채널 조각이 없다')
+  // **메뉴가 쓰는 그 이름이다.** 같은 방이 두 이름으로 불리면 두 방으로 읽힌다
+  assert.equal(channel.accessibility?.name, '도안 파티')
 })

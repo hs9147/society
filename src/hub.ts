@@ -3,7 +3,7 @@ import type { WebSocket } from '@fastify/websocket'
 import { resolveActor } from './auth.js'
 import { DomainError } from './errors.js'
 import { type PartyState, transition } from './party.js'
-import { planForChannel } from './planner.js'
+import { labelOf, planForChannel } from './planner.js'
 import {
   type ChannelSummary,
   type Message,
@@ -104,11 +104,6 @@ export const decodeEnvelope = (text: string): Envelope | null => {
  * `022_role_label.sql`이 같은 자리에서 내린 판단 그대로다:
  * *"없는 라벨을 지어내는 것보다 낫다."*
  */
-const labelOf = (channel: ChannelSummary): string | undefined =>
-  channel.title ??
-  channel.soleMemberName ??
-  (channel.agents.length === 1 ? channel.agents[0]?.displayName : undefined)
-
 const menuEnvelope = (channels: ChannelSummary[], id: string): Envelope => ({
   id,
   type: 'slime.channel.list',
