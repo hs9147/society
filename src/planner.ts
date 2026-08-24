@@ -124,6 +124,18 @@ export const labelOf = (channel: ChannelSummary): string | undefined =>
   channel.soleMemberName ??
   (channel.agents.length === 1 ? channel.agents[0]?.displayName : undefined)
 
+/**
+ * 그 연결이 붙어 있는 기기. `surface`는
+ * slime `contracts/common.schema.json#/$defs/surface`의 낱말이다.
+ *
+ * **검사는 slime이 한다** — 어휘의 정본이 거기이고, society가 목록을 복사해 두면
+ * 낱말이 늘 때 두 곳이 갈린다. 모르는 낱말이면 `core`가 던지고 계획이 `null`이 된다.
+ */
+export type DeviceView = { deviceRef: string; surface: string }
+
+/** 말하지 않은 연결. **종전에는 모든 연결이 이것이었다** */
+const WEB: DeviceView = { deviceRef: 'device:web', surface: 'web' }
+
 /** 계획과, 그 계획이 그린 버튼이 무엇을 뜻하는지 */
 export type ChannelPlan = { plan: unknown; actions: Map<string, PartyState> }
 
@@ -146,7 +158,10 @@ export type ChannelPlan = { plan: unknown; actions: Map<string, PartyState> }
  * @returns 계획(`contracts/ui-plan.schema.json`)과 `actionId → 전이 대상` 표.
  *          `core`가 없거나 막히면 `null`
  */
-export const planForChannel = async (channel: ChannelSummary): Promise<ChannelPlan | null> => {
+export const planForChannel = async (
+  channel: ChannelSummary,
+  device: DeviceView = WEB,
+): Promise<ChannelPlan | null> => {
   const slime = core()
   if (slime === null) return null
 
@@ -285,8 +300,10 @@ export const planForChannel = async (channel: ChannelSummary): Promise<ChannelPl
     // **제안 밖이다.** 계약에 사람이 읽을 말이 들어갈 칸이 없어 Hub가 붙이는 값으로
     // 나른다. 모양은 `{ role: { name, summary, actions } }`
     labels,
-    // **기기는 아직 기본값이다.** 렌더러가 `DeviceView`를 보내면 그때 정확해진다
-    target: { deviceRef: 'device:web', surface: 'web' },
+    // **렌더러가 말한 기기다.** 이 값으로 밀도·목표 크기·수단이 갈리고
+    // **행동 개수가 잘린다**(워치 1·글래스 0). 말하지 않으면 웹으로 본다 —
+    // 종전에는 늘 웹이었다
+    target: device,
   }
 
   let out: string

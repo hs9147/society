@@ -3,7 +3,7 @@ import type { WebSocket } from '@fastify/websocket'
 import { resolveActor } from './auth.js'
 import { DomainError } from './errors.js'
 import { type PartyState, transition } from './party.js'
-import { labelOf, planForChannel } from './planner.js'
+import { type DeviceView, labelOf, planForChannel } from './planner.js'
 import {
   type ChannelSummary,
   type Message,
@@ -148,6 +148,13 @@ type Connection = {
    * 계속 먹는다.**
    */
   actions: Map<string, PartyState>
+  /**
+   * 이 연결이 붙어 있는 기기. **`slime.channel.select`가 싣고 온다.**
+   *
+   * 말하지 않으면 웹으로 본다 — 종전에는 모든 연결이 그랬다. 이 값으로
+   * 밀도·목표 크기·수단이 갈리고 **행동 개수가 잘린다**(워치 1·글래스 0).
+   */
+  device: DeviceView | undefined
 }
 
 const connections = new Set<Connection>()
@@ -240,6 +247,7 @@ export const attachHub = (app: FastifyInstance): void => {
           participantId,
           channelId: null,
           actions: new Map(),
+          device: undefined,
         }
         connections.add(connection)
         socket.on('close', () => connections.delete(connection))
@@ -267,7 +275,8 @@ export const attachHub = (app: FastifyInstance): void => {
          */
         const pushPlan = async (channelId: string): Promise<void> => {
           const summary = (await myChannels()).find((c) => c.channelId === channelId)
-          const planned = summary === undefined ? null : await planForChannel(summary)
+          const planned =
+            summary === undefined ? null : await planForChannel(summary, connection.device)
           connection.actions = planned?.actions ?? new Map()
           if (planned === null) return
           push({
@@ -322,6 +331,19 @@ export const attachHub = (app: FastifyInstance): void => {
 
             if (envelope.type === 'slime.channel.select') {
               connection.channelId = channelId
+              // **기기는 고를 때마다 다시 받는다.** 연결 하나가 기기를 바꾸지는
+              // 않지만, 첫 봉투를 따로 두면 **그 봉투를 안 보내는 클라이언트가
+              // 조용히 웹이 된다** — 고르기와 한 자리에 두면 늘 함께 온다.
+              //
+              // **검사하지 않고 그대로 넘긴다.** `surface` 어휘의 정본은 slime이고
+              // (`common.schema.json`), 목록을 여기 복사해 두면 낱말이 늘 때 갈린다.
+              // 모르는 낱말이면 `core`가 던지고 계획이 안 나간다
+              const deviceRef = data['deviceRef']
+              const surface = data['surface']
+              connection.device =
+                typeof deviceRef === 'string' && typeof surface === 'string'
+                  ? { deviceRef, surface }
+                  : undefined
 
               // **계획을 메시지보다 먼저 보낸다.** 렌더러는 계획이 와야 그리고 메시지는
               // 그 위에 얹힌다 — 순서가 뒤집히면 화면이 한 번 비었다가 채워진다

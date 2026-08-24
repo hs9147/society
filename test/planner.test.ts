@@ -497,3 +497,55 @@ test('방 이름이 있으면 채널 조각이 그 이름으로 나온다', asyn
   // **메뉴가 쓰는 그 이름이다.** 같은 방이 두 이름으로 불리면 두 방으로 읽힌다
   assert.equal(channel.accessibility?.name, '도안 파티')
 })
+
+test('워치 표면에서는 행동이 하나로 잘린다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  // `Draft`에서 갈 수 있는 곳은 `Recruiting`·`Cancelled` 둘이다
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  const summary = { channelId: party.channelId, partyId: party.partyId, title: null,
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+
+  const buttonsOn = async (device?: { deviceRef: string; surface: string }) => {
+    const planned = await planForChannel(summary, device)
+    assert.ok(planned !== null)
+    return (planned.plan as { components: { pattern: string }[] }).components.filter(
+      (c) => c.pattern === 'SemanticAction',
+    ).length
+  }
+
+  // 말하지 않으면 웹이다 — **종전에는 모든 연결이 이것이었다**
+  assert.equal(await buttonsOn(), 2)
+  assert.equal(await buttonsOn({ deviceRef: 'device:web.a', surface: 'web' }), 2)
+  // **워치는 1차 행동 하나만 받는다**(`VariantPlanner`). 기기를 말하지 않던 동안에는
+  // 이 자름이 한 번도 일어나지 않았다
+  assert.equal(await buttonsOn({ deviceRef: 'device:watch.a', surface: 'watch' }), 1)
+  // 글래스는 행동이 없다 — 손이 자유롭지 않은 표면이다
+  assert.equal(await buttonsOn({ deviceRef: 'device:glass.a', surface: 'glasses' }), 0)
+})
+
+test('모르는 표면이면 계획이 나가지 않는다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const created = await app.inject({ method: 'POST', url: '/channels', payload: {} })
+  const summary = { channelId: created.json().id as string, partyId: null, title: '방',
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+
+  // **어휘 검사는 slime이 한다.** society가 목록을 복사해 두면 낱말이 늘 때 갈린다 —
+  // 여기서는 `core`가 던지고 계획이 `null`이 되는 것만 본다.
+  // **기본값으로 떨어뜨리면 «워치에 버튼이 셋 뜨고 화면은 멀쩡해 보인다»**
+  const planned = await planForChannel(summary, { deviceRef: 'device:x', surface: 'Web' })
+  assert.equal(planned, null)
+})
