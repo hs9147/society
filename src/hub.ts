@@ -82,16 +82,27 @@ export const decodeEnvelope = (text: string): Envelope | null => {
 /**
  * 메뉴에 적을 이름.
  *
- * **society가 아는 사실만 낸다.** 에이전트 방(`C3`)은 Directory의 `display_name`이
- * 그 이름이고, 그것이 정본이다(`V-4` — 변환은 사실을 소유한 쪽이 낸다).
+ * **society가 아는 사실만 낸다.** 셋 다 Directory의 `display_name`에서 오고,
+ * 그것이 정본이다(`V-4` — 변환은 사실을 소유한 쪽이 낸다).
  *
- * **`C1`·`C4`에는 이름을 둘 자리가 스키마에 없다**(`channel`에도 `party`에도 이름
- * 컬럼이 없다). 그래서 **비운다.** `hub-dev`가 `"우리 파티"`·`"등산 길드"`로 적던
- * 것은 데모 상수였고, 여기서 같은 낱말을 지어내면 **화면이 society가 모르는 것을
- * 말하게 된다.** 이름을 갖는 것이 맞다면 그것은 스키마 결정이지 Hub의 재량이 아니다.
+ * | 채널 | 이름 |
+ * |---|---|
+ * | **솔로 파티** | **그 사람의 닉네임** — 주관자 확정(2026-08-24) |
+ * | 에이전트가 하나인 방(`C3`) | 그 에이전트의 표시 이름 |
+ * | 그 밖 | **비운다** |
+ *
+ * **솔로가 에이전트를 이긴다.** 솔로 파티에 에이전트가 들어와도 그 방은 여전히
+ * 그 사람의 방이다 — 종전 코드는 `agents.length === 1`만 보아 **그 경우 에이전트
+ * 이름을 냈고, 그것은 틀렸다.**
+ *
+ * **여러 사람의 파티는 아직 비운다.** 이름을 정하는 것은 길드이고(주관자 확정),
+ * **길드가 society에 아직 엔티티로 서지 않았다**(`participant.kind`가 `person|agent`뿐).
+ * 지어내지 않는다 — `022_role_label.sql`이 같은 자리에서 내린 판단 그대로다:
+ * *"없는 라벨을 지어내는 것보다 낫다."*
  */
 const labelOf = (channel: ChannelSummary): string | undefined =>
-  channel.agents.length === 1 ? channel.agents[0]?.displayName : undefined
+  channel.soloOwnerName ??
+  (channel.agents.length === 1 ? channel.agents[0]?.displayName : undefined)
 
 const menuEnvelope = (channels: ChannelSummary[], id: string): Envelope => ({
   id,

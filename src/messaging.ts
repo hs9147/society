@@ -172,6 +172,15 @@ export type ChannelSummary = {
    * mentor·afo·ethos로 갈린다
    */
   agents: { participantId: string; displayName: string; ansName: string | null }[]
+  /**
+   * **솔로 파티라면 그 사람의 닉네임** (주관자 확정 2026-08-24 —
+   * *"솔로 파티는 사용자 닉네임이 기본값"*). 아니면 `null`.
+   *
+   * **복사하지 않고 조인해서 낸다.** `party`에 이름을 박아 두면 닉네임을 고쳤을 때
+   * 파티명이 따라가지 않고, **같은 것을 둘이 가지면 갈린다**(`agentRef`가 갈렸던 자리).
+   * *"기본값"*은 저장된 값이 아니라 **비어 있을 때 나오는 값**이다.
+   */
+  soloOwnerName: string | null
 }
 
 /**
@@ -194,8 +203,14 @@ export const listMyChannels = async (participantRef: string): Promise<ChannelSum
     kind: ChannelKind
     party_id: string | null
     agents: { participantId: string; displayName: string; ansName: string | null }[] | null
+    solo_owner_name: string | null
   }>(
     `select c.id, c.kind, c.party_id,
+            (select p.display_name
+               from party_role r
+               join participant p on p.id::text = r.filled_by
+              where r.party_id = c.party_id and r.role_key = 'solo'
+            ) as solo_owner_name,
             (select json_agg(json_build_object(
                       'participantId', p.id,
                       'displayName', p.display_name,
@@ -216,5 +231,6 @@ export const listMyChannels = async (participantRef: string): Promise<ChannelSum
     kind: row.kind,
     partyId: row.party_id,
     agents: row.agents ?? [],
+    soloOwnerName: row.solo_owner_name,
   }))
 }
