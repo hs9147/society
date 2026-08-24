@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import type { WebSocket } from '@fastify/websocket'
 import { resolveActor } from './auth.js'
 import { DomainError } from './errors.js'
+import { type PartyState, transition } from './party.js'
 import { planForChannel } from './planner.js'
 import {
   type ChannelSummary,
@@ -144,6 +145,14 @@ type Connection = {
   participantId: string
   /** 이 연결이 지금 구독한 채널. 고르기 전에는 `null` */
   channelId: string | null
+  /**
+   * 이 연결에 보낸 계획의 `actionId → 전이 대상`.
+   *
+   * **연결마다 따로다.** 계획이 연결마다 다르므로(기기·표면이 다르다) 표도 다르다.
+   * 계획을 새로 보낼 때마다 갈아 끼운다 — 낡은 표를 남기면 **화면에 없는 버튼이
+   * 계속 먹는다.**
+   */
+  actions: Map<string, PartyState>
 }
 
 const connections = new Set<Connection>()
@@ -231,7 +240,12 @@ export const attachHub = (app: FastifyInstance): void => {
           return
         }
 
-        const connection: Connection = { socket, participantId, channelId: null }
+        const connection: Connection = {
+          socket,
+          participantId,
+          channelId: null,
+          actions: new Map(),
+        }
         connections.add(connection)
         socket.on('close', () => connections.delete(connection))
 
@@ -247,6 +261,28 @@ export const attachHub = (app: FastifyInstance): void => {
 
         /** **메뉴는 토큰에서 나온 신원으로만 낸다.** 요청이 가리키게 두면 남의 방이 열린다 */
         const myChannels = async (): Promise<ChannelSummary[]> => listMyChannels(participantId)
+
+        /**
+         * 계획을 내고 **행동 표를 갈아 끼운다.**
+         *
+         * **둘이 한 몸이다.** 계획만 보내고 표를 안 바꾸면 화면에 없는 버튼이 계속 먹고,
+         * 표만 바꾸면 화면이 낡는다. 채널을 고를 때와 전이가 성공한 뒤에 부른다.
+         *
+         * **`core`가 없으면 계획이 없다.** 그래도 채널은 열린다(`INFRA-13`의 판단)
+         */
+        const pushPlan = async (channelId: string): Promise<void> => {
+          const summary = (await myChannels()).find((c) => c.channelId === channelId)
+          const planned = summary === undefined ? null : await planForChannel(summary)
+          connection.actions = planned?.actions ?? new Map()
+          if (planned === null) return
+          push({
+            id: nextId('plan'),
+            type: 'slime.ui-plan',
+            source: 'hub.society',
+            taskId: channelId,
+            data: planned.plan,
+          })
+        }
 
         push(menuEnvelope(await myChannels(), nextId('menu')))
 
@@ -267,9 +303,17 @@ export const attachHub = (app: FastifyInstance): void => {
               })
             }
 
-            const channelId = typeof data['channelId'] === 'string' ? data['channelId'] : null
+            // **행동 봉투는 채널을 싣지 않는다.** 렌더러가 `{ actionId }` 하나만 보낸다
+            // (`Main.kt`의 `send("slime.user.action", …)`) — 그러므로 **고른 채널**이
+            // 그 자리다. 나머지 봉투는 그대로 자기가 가리키는 채널을 쓴다
+            const channelId =
+              envelope.type === 'slime.user.action'
+                ? connection.channelId
+                : typeof data['channelId'] === 'string'
+                  ? data['channelId']
+                  : null
             if (channelId === null) {
-              fail('channelId가 없다')
+              fail(envelope.type === 'slime.user.action' ? '고른 채널이 없다' : 'channelId가 없다')
               return
             }
 
@@ -286,18 +330,7 @@ export const attachHub = (app: FastifyInstance): void => {
 
               // **계획을 메시지보다 먼저 보낸다.** 렌더러는 계획이 와야 그리고 메시지는
               // 그 위에 얹힌다 — 순서가 뒤집히면 화면이 한 번 비었다가 채워진다
-              const summary = (await myChannels()).find((c) => c.channelId === channelId)
-              const plan = summary === undefined ? null : await planForChannel(summary)
-              // **`core`가 없으면 계획이 없다.** 그래도 채널은 열린다(`INFRA-13`의 판단)
-              if (plan !== null) {
-                push({
-                  id: nextId('plan'),
-                  type: 'slime.ui-plan',
-                  source: 'hub.society',
-                  taskId: channelId,
-                  data: plan,
-                })
-              }
+              await pushPlan(channelId)
 
               // **끊겼다 붙은 자리부터 준다.** `after`가 없으면 처음부터다 —
               // 처음 여는 것과 이어 붙는 것이 같은 봉투 하나로 처리된다
@@ -309,6 +342,59 @@ export const attachHub = (app: FastifyInstance): void => {
                 source: 'hub.society',
                 data: { channelId, after, messages: messages.map(wireMessage) },
               })
+              return
+            }
+
+            if (envelope.type === 'slime.user.action') {
+              const actionId = typeof data['actionId'] === 'string' ? data['actionId'] : null
+              // **표에 없는 것은 실행하지 않는다.** 이 연결에 보낸 계획에 없던 행동이다 —
+              // 화면에 그린 적이 없으므로 사용자가 눌렀을 리도 없다
+              const to = actionId === null ? undefined : connection.actions.get(actionId)
+              if (to === undefined) {
+                fail('이 화면에 없는 행동이다')
+                return
+              }
+
+              const partyId = (await myChannels()).find((c) => c.channelId === channelId)?.partyId
+              if (partyId === null || partyId === undefined) {
+                fail('파티 채널이 아니다')
+                return
+              }
+
+              try {
+                // **허용 판정을 여기서 다시 하지 않는다.** `transition()`이 이미
+                // `runGate` → `ALLOWED_TRANSITIONS` → `assertGuard` 셋을 지난다 —
+                // Hub에서 한 번 더 판정하면 **규칙이 두 곳에서 갈린다**(`§52`의 모양)
+                await transition(partyId, to, participantId)
+              } catch (error) {
+                // **도메인의 말을 그대로 낸다.** *"역할이 충원되지 않았다"* 같은 사유가
+                // 이미 사람이 읽을 한글이고, 렌더러가 그것을 그린다.
+                // **가드를 planner로 복제하지 않고도 사용자가 이유를 아는 길이 이것이다**
+                fail(error instanceof DomainError ? error.message : '전이하지 못했다')
+                return
+              }
+
+              // 상태가 바뀌었으므로 버튼이 낡았다 — 계획과 행동 표를 함께 갈아 끼운다
+              await pushPlan(channelId)
+
+              // 전이는 시스템 메시지를 남긴다. **DB에만 남기면 화면은 모른다** —
+              // 같은 방을 보고 있는 사람들에게 그것을 민다.
+              //
+              // **방 전체를 읽어 끝줄을 집는다.** `transition()`이 남긴 메시지의 자리를
+              // 돌려주지 않기 때문이다. 전이는 드물고 한 방의 메시지 수만큼이라 지금은
+              // 견디지만, **방이 길어지면 이 자리가 먼저 아프다**
+              const appended = await listMessages(channelId, 0)
+              const latest = appended[appended.length - 1]
+              if (latest !== undefined) {
+                const envelopeOut: Envelope = {
+                  id: nextId('sys'),
+                  type: 'slime.channel.message',
+                  source: 'hub.society',
+                  data: { channelId, message: wireMessage(latest) },
+                }
+                push(envelopeOut)
+                broadcast(channelId, envelopeOut, connection)
+              }
               return
             }
 

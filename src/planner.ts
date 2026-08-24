@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import type { ChannelSummary } from './messaging.js'
-import { getParty } from './party.js'
+import { getParty, type PartyState } from './party.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
 /**
@@ -58,6 +58,9 @@ const core = (): SlimeCore | null => {
  */
 const EMPTY_POLICY = JSON.stringify({ gateVersion: 'society/none', rules: [] })
 
+/** 계획과, 그 계획이 그린 버튼이 무엇을 뜻하는지 */
+export type ChannelPlan = { plan: unknown; actions: Map<string, PartyState> }
+
 /**
  * 그 채널의 계획 하나.
  *
@@ -72,9 +75,12 @@ const EMPTY_POLICY = JSON.stringify({ gateVersion: 'society/none', rules: [] })
  * **Hub가 채우는 자리**이고, `AgentFusion`이 `sourceAgent`를 채우는 것과 같은 계열이다.
  * **제출된 것과 Hub가 붙인 것을 섞지 않는다** — 섞으면 감사에서 가릴 수 없다.
  *
- * @returns `contracts/ui-plan.schema.json` 형식. `core`가 없거나 막히면 `null`
+ * **증적이 필요한 전이는 버튼이 되지 않는다.** 아래 참조.
+ *
+ * @returns 계획(`contracts/ui-plan.schema.json`)과 `actionId → 전이 대상` 표.
+ *          `core`가 없거나 막히면 `null`
  */
-export const planForChannel = async (channel: ChannelSummary): Promise<unknown> => {
+export const planForChannel = async (channel: ChannelSummary): Promise<ChannelPlan | null> => {
   const slime = core()
   if (slime === null) return null
 
@@ -93,15 +99,33 @@ export const planForChannel = async (channel: ChannelSummary): Promise<unknown> 
   const actionLabels: Record<string, Record<string, string>> = {}
   let requiresConfirmation = false
 
+  // **`semanticRole`별로 묶는다.** 위험도가 그 단위로 갈리기 때문이다 —
+  // 전이마다 조각을 따로 두면 저위험 전이도 고위험 조각에 섞여 그렇게 그려지고,
+  // 전부를 한 조각에 담으면 반대로 고위험이 낮게 그려진다
+  const grouped = new Map<
+    string,
+    { actions: PartyState[]; labels: Record<string, string>; risk: string }
+  >()
+
   if (channel.partyId !== null) {
     const party = await getParty(channel.partyId)
 
-    // **`semanticRole`별로 묶는다.** 위험도가 그 단위로 갈리기 때문이다 —
-    // 전이마다 조각을 따로 두면 저위험 전이도 고위험 조각에 섞여 그렇게 그려지고,
-    // 전부를 한 조각에 담으면 반대로 고위험이 낮게 그려진다
-    const grouped = new Map<string, { actions: string[]; labels: Record<string, string>; risk: string }>()
     for (const intent of buildTransitionIntents(party)) {
-      const to = intent.action.body['to']
+      // **증적이 필요한 전이는 버튼으로 내지 않는다.** `slime.user.action` 봉투는
+      // `{ actionId }` 하나뿐이라 증적을 실을 자리가 **없다** — 그려도 누르면
+      // 반드시 409다. 실측으로 확인했다: `Settling`에서 *정산 실행 확인*이
+      // `risk: high` · 확인 관문까지 붙은 채로 나오고 있었다.
+      //
+      // **판정이 아니라 데이터 읽기다.** `ui-intent.ts`가 이미 `requires`에
+      // 적어 두었고 여기서 그것을 버리고 있었다. 가드를 복제하는 것이 아니다 —
+      // 상황상 막힌 것(미충원·전원 미확인·솔로 종단)은 그대로 버튼으로 내고,
+      // 누르면 `assertGuard`의 한글 사유가 화면에 뜬다
+      if (intent.requires.length > 0) continue
+
+      // **`action.body`가 `Record<string, unknown>`이라 타입이 지워졌다.**
+      // `buildTransitionIntents`가 `ALLOWED_TRANSITIONS[party.state]`에서 채운 값이므로
+      // 여기서 되살리는 것은 지어내기가 아니라 **같은 모듈이 지웠던 것의 복구**다
+      const to = intent.action.body['to'] as PartyState | undefined
       if (typeof to !== 'string') continue
       // `adaptationCeiling: verified`가 곧 고위험이다 — 표현 변형을 막는 그 값이
       // 계약에서는 `risk`로 나타난다
@@ -122,7 +146,7 @@ export const planForChannel = async (channel: ChannelSummary): Promise<unknown> 
       components.push({
         role,
         contentRef: `artifact://society/party/${party.id}/transitions`,
-        // 렌더러가 되돌려 보낼 행동 ID들. **실행 경로는 아직 없다** — 아래 참조
+        // 렌더러가 되돌려 보낼 행동 ID들. Hub가 `pairActions`의 표로 되짚는다
         actions: group.actions,
         risk: group.risk,
         privacy: 'personal',
@@ -174,5 +198,43 @@ export const planForChannel = async (channel: ChannelSummary): Promise<unknown> 
   const parsed: unknown = JSON.parse(out)
   // 막힌 것은 계획이 아니다. 부르는 쪽이 봉투로 내보내지 않도록 여기서 가른다
   if (typeof parsed === 'object' && parsed !== null && 'blocked' in parsed) return null
-  return parsed
+
+  return { plan: parsed, actions: pairActions(parsed, grouped) }
+}
+
+/**
+ * `actionId → 전이 대상` 표.
+ *
+ * **여기서 만든다.** 후보(무엇을 보냈나)와 결과(무엇이 돌아왔나)가 **동시에 손에 있는
+ * 유일한 자리**이기 때문이다. Hub로 미루면 계획을 다시 만들어야 한다.
+ *
+ * **쪼개지 않고 만들어서 견준다.** `VariantPlanner`가 `componentId`를
+ * `"${role}.${action}"`으로 붙이는데 **역할 이름에도 점이 있다** —
+ * `payment.confirm` + `Completed` → `payment.confirm.Completed`. `.`로 쪼개면
+ * 여기서 깨진다. 후보를 놓고 만들어 견주면 안 깨진다.
+ *
+ * `actionId`(`act.…`)의 접두 규칙은 **몰라도 된다** — slime이 붙여 돌려준 값을
+ * 그대로 열쇠로 쓴다.
+ */
+const pairActions = (
+  plan: unknown,
+  grouped: Map<string, { actions: PartyState[] }>,
+): Map<string, PartyState> => {
+  const paired = new Map<string, PartyState>()
+  const components = (plan as { components?: unknown }).components
+  if (!Array.isArray(components)) return paired
+
+  for (const raw of components) {
+    const component = raw as { componentId?: unknown; actionId?: unknown }
+    const { componentId, actionId } = component
+    if (typeof componentId !== 'string' || typeof actionId !== 'string') continue
+    for (const [role, group] of grouped) {
+      const to = group.actions.find((action) => `${role}.${action}` === componentId)
+      if (to !== undefined) {
+        paired.set(actionId, to)
+        break
+      }
+    }
+  }
+  return paired
 }

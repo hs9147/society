@@ -2,7 +2,7 @@
 
 > **총괄 지시:** [`work-orders.md` §56](https://github.com/hs9147/chofam/blob/main/docs/work-orders.md)
 > **구현:** `src/hub.ts` · `src/planner.ts` · **시험:** `test/hub.test.ts` · `test/planner.test.ts`
-> **기준일:** 2026-08-24 — 실측 **166건 · 실패 0**
+> **기준일:** 2026-08-24 — 실측 **171건 · 실패 0**
 
 ---
 
@@ -88,6 +88,8 @@ CloudEvents 1.0 구조화 모드다. 확장 속성 이름은 CloudEvents가 소�
 | → 기기 | `slime.channel.messages` | `{ channelId, after, messages: [...] }` |
 | 양방향 | `slime.channel.message` | `{ channelId, message \| body }` |
 | → 기기 | `slime.channel.error` | `{ about, message }` |
+| 기기 → | `slime.user.action` | `{ actionId }` — **채널을 싣지 않는다.** §5.6 |
+| → 기기 | `slime.ui-plan` | 계획 하나. §5 |
 
 ---
 
@@ -144,7 +146,7 @@ afo가 `web` 없이 A2A만 세운 것과 같은 판단이다(`INFRA-13`) — **�
 |---|---|
 | **정책** | 빈 규칙 표로도 계획이 난다(실측). 정본은 slime(`hub-dev/policy.yaml`)이고 **society가 사본을 지니면 정책이 두 곳에서 갈린다** |
 | **`DeviceView`** | 기본값 `device:web`/`web`. **렌더러가 보내면 그때 정확해진다** |
-| ~~**`ui-intent.ts`의 전이 명령**~~ | **§5.5에서 실었다** (2026-08-24) |
+| ~~**`ui-intent.ts`의 전이 명령**~~ | **§5.5에서 실었고 §5.6에서 눌린다** (2026-08-24) |
 
 #### 5.4 보내는 것은 **계약 형식**이다 (2026-08-24 정정)
 
@@ -194,8 +196,69 @@ afo가 `web` 없이 A2A만 세운 것과 같은 판단이다(`INFRA-13`) — **�
  - party.transition.Cancelled  | SemanticAction | 이름: 파티 철회 | risk: low
 ```
 
-> ⚠️ **실행 경로가 아직 없다.** 렌더러가 이 행동 ID를 되돌려 보내면 Hub가 받을 자리가
-> **없다** — 채널에서 전이가 실행되지 않는다. **버튼은 보이지만 눌리지 않는다.**
+#### 5.6 버튼이 눌린다 — **행동 수신** (2026-08-24)
+
+렌더러는 이미 `slime.user.action`을 낸다(`Main.kt`). Hub가 그 `type`을 안 볼 뿐이었다 —
+**새 계약을 만들 일이 없었다.**
+
+##### 봉투에 채널이 없다
+
+렌더러가 보내는 것은 `{ actionId }` 하나다. 그래서 **고른 채널**(`connection.channelId`)이
+그 자리다. 나머지 봉투는 그대로 자기가 가리키는 채널을 쓴다.
+
+##### 허용 판정을 다시 하지 않는다
+
+`transition()`이 이미 `runGate` → `ALLOWED_TRANSITIONS` → `assertGuard` 셋을 지난다.
+**Hub에서 한 번 더 판정하면 규칙이 두 곳에서 갈린다**(`§52`의 모양).
+그냥 부르고 `DomainError`를 받아 **도메인의 말을 그대로** 낸다.
+
+##### 그래서 «막힌 것»을 두 가지로 가른다
+
+| | 처리 | 왜 |
+|---|---|---|
+| **구조적** — 증적 필요 | **버튼을 안 낸다** | `slime.user.action`에 증적을 실을 자리가 **없다**. 어떤 상태에서도 불가능하다 |
+| **상황적** — 미충원·전원 미확인·솔로 종단 | **버튼을 낸다. 누르면 사유가 뜬다** | 판정을 planner로 옮기면 **가드가 갈린다** |
+
+첫 줄은 **판정이 아니라 데이터 읽기다** — `ui-intent.ts:70`이 이미 `requires: ['evidence']`로
+적어 두었고 planner가 그것을 **버리고 있었다.** 실측이 그 결과를 보여줬다:
+
+```
+=== Settling ===
+  payment.confirm.Completed | actionId=act.Completed | risk=high | 이름: 정산 실행 확인
+```
+
+**확인 관문까지 붙은 고위험 버튼이 반드시 409였다.**
+
+둘째 줄이 서는 이유는 `assertGuard`의 사유가 **이미 사람이 읽을 한글**이기 때문이다 —
+*"역할이 충원되지 않았다"*. 그대로 `slime.channel.error`로 내보내면 **규칙을 복제하지
+않고도** 사용자가 이유를 안다. (렌더러가 그 봉투를 받는 가지는 slime 쪽에서 이번에 열었다 —
+**그전에는 사유가 조용히 사라졌다.**)
+
+##### `actionId → 전이 대상` 표
+
+`planForChannel` **안에서** 만든다. 후보(무엇을 보냈나)와 결과(무엇이 돌아왔나)가
+**동시에 손에 있는 유일한 자리**다. 계획과 함께 연결에 얹고, 계획을 새로 낼 때 갈아 끼운다 —
+**낡은 표를 남기면 화면에 없는 버튼이 계속 먹는다.**
+
+**쪼개지 않고 만들어서 견준다.** 역할 이름에도 점이 있다:
+
+```
+role = "payment.confirm"  +  action = "Completed"  →  componentId = "payment.confirm.Completed"
+```
+
+`.`로 쪼개면 여기서 깨진다. 시험이 그 경우(`contract.confirm`)를 잡는다.
+
+##### 뒤에 무엇이 가나
+
+성공하면 **계획을 다시 내고**(버튼이 갱신된다) 전이가 남긴 **시스템 메시지를 방송한다.**
+`transition()`이 그 메시지의 자리를 돌려주지 않아 방 전체를 읽어 끝줄을 집는다 —
+전이는 드물어 지금은 견디지만 **방이 길어지면 이 자리가 먼저 아프다.**
+
+**계획은 방송하지 않는다.** 연결마다 기기·표면이 다르고 `DeviceView`가 붙으면 더 달라진다.
+
+> ⚠️ **같은 방의 다른 사람 버튼은 다음 `select`까지 낡는다.** 연결마다 다시 계획을 내면
+> 전이 한 번에 `core`를 N번 부른다. 낡은 버튼은 409 + 사유로 처리한다 —
+> `stateVersion`을 새로 들이지 않는 이유도 같다.
 
 ---
 
