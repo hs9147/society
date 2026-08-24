@@ -40,7 +40,16 @@ export type RegisterInput = {
 /**
  * 1차에는 endpoint를 배포 설정의 고정 목록으로 둔다 — ANS는 GCP에 있고
  * 1차는 자체 서버다. 고정 목록은 ANS 런타임 의존을 피하는 수단이기도 하다
- * (결정서 §9.4-4). ANS 등재 후에는 이 함수만 `resolve` 호출로 바뀐다.
+ * (결정서 §9.4-4).
+ *
+ * **`IR-11` ② — `resolve` 호출로 바꾸지 않는다. 고정 목록을 유지한다.** 이 주석은
+ * 원래 "등재 후에는 바뀐다"고 적어 뒀지만, 그 뒤 [`R-4` 회신](https://github.com/hs9147/chofam/blob/main/docs/society-answer-10.md)이
+ * *"과금 경로가 외부 조회에 의존하게 된다"*를 기각 사유로 썼다 — **같은 논리가 여기도
+ * 걸린다.** 매 자문마다 `resolve`를 부르면 자체 서버가 GCP 왕복에 그만큼 묶이고,
+ * ANS가 잠깐 흔들리면 endpoint 조회부터 막힌다. `IR-11`이 실제로 고친 것은 **이름**
+ * (`*.chofam.ans` → 등재된 ANS 이름)이지 조회 경로가 아니다 — `ROUTES`·
+ * `CONSULT_SHAPES`와 이 함수의 키가 등재 이름으로 맞춰졌으면 그것으로 이음매가
+ * 닫힌다. `ANS` 경로로 전환하는 결정은 별도다(`D-15(ANS)`).
  */
 export const resolveEndpoint = (ansName: string): string => {
   const endpoint = config.agentEndpoints[ansName]

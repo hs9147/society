@@ -655,36 +655,37 @@ test('등재된 (에이전트, mode) 가격이 이긴다 — 없는 쌍은 지�
   const partyId = await soloPartyOf(actor.participantId)
   await post('/ledger/purchase', { issuer: issuerUrl, subject, credits: 500 })
 
-  const agentOf = async (name: string): Promise<string> =>
-    (
-      (
-        await app.inject({
-          method: 'POST',
-          url: '/participants',
-          headers: operatorAuth(),
-          payload: {
-            kind: 'agent',
-            displayName: name,
-            ansName: `${name}-${randomUUID()}.chofam.ans`,
-            trustTier: 'domain',
-          },
-        })
-      ).json() as { id: string }
-    ).id
+  // IR-12 — 등재(registerPrice)는 participant.id(UUID)로, 소비(consume)는 등재된
+  // ANS 이름으로 부른다. 부르는 쪽(ethos agentRef())이 실제로 아는 것은 UUID가
+  // 아니라 자기 ANS 이름이다 — 그 값으로 부른 시험이 없던 것이 이 결함을 놓친 이유다.
+  const agentOf = async (name: string): Promise<{ id: string; ansName: string }> => {
+    const ansName = `${name}-${randomUUID()}.chofam.ans`
+    const { id } = (
+      await app.inject({
+        method: 'POST',
+        url: '/participants',
+        headers: operatorAuth(),
+        payload: { kind: 'agent', displayName: name, ansName, trustTier: 'domain' },
+      })
+    ).json() as { id: string }
+    return { id, ansName }
+  }
 
   const cheap = await agentOf('cheap')
   const dear = await agentOf('dear')
 
-  const priceOf = async (agentRef: string, unitPrice: number) =>
+  // 등재는 그대로 UUID다 — 운영자가 Directory 목록에서 아는 값이다
+  const priceOf = async (agentId: string, unitPrice: number) =>
     app.inject({
       method: 'PUT',
-      url: `/agents/${agentRef}/prices/quick`,
+      url: `/agents/${agentId}/prices/quick`,
       headers: operatorAuth(),
       payload: { unitPrice },
     })
-  assert.equal((await priceOf(cheap, 2)).statusCode, 204)
-  assert.equal((await priceOf(dear, 40)).statusCode, 204)
+  assert.equal((await priceOf(cheap.id, 2)).statusCode, 204)
+  assert.equal((await priceOf(dear.id, 40)).statusCode, 204)
 
+  // 소비는 ANS 이름이다 — ethos가 실제로 보내는 값과 같은 모양으로 부른다
   const consumeWith = async (agentRef?: string) =>
     post('/ledger/consume', {
       issuer: issuerUrl,
@@ -696,8 +697,19 @@ test('등재된 (에이전트, mode) 가격이 이긴다 — 없는 쌍은 지�
     })
 
   // 같은 (issuer, subject, mode)인데 에이전트가 다르면 다른 값이 찍힌다
-  assert.equal((await consumeWith(cheap)).body['charged'], 2)
-  assert.equal((await consumeWith(dear)).body['charged'], 40)
+  assert.equal((await consumeWith(cheap.ansName)).body['charged'], 2)
+  assert.equal((await consumeWith(dear.ansName)).body['charged'], 40)
+
+  // UUID로 부르면 등재된 가격을 못 찾는다 — agent_price는 이제 ans_name으로 조회한다
+  const byId = await post('/ledger/consume', {
+    issuer: issuerUrl,
+    subject,
+    mode: 'quick',
+    sessionId: randomUUID(),
+    idempotencyKey: randomUUID(),
+    agentRef: cheap.id,
+  })
+  assert.equal(byId.statusCode, 409)
 
   // 등재되지 않은 쌍은 거절한다 — 지어낸 값으로 찍은 차감은 되돌릴 근거가 없다
   const noPrice = await post('/ledger/consume', {
@@ -706,7 +718,7 @@ test('등재된 (에이전트, mode) 가격이 이긴다 — 없는 쌍은 지�
     mode: 'deep',
     sessionId: randomUUID(),
     idempotencyKey: randomUUID(),
-    agentRef: cheap,
+    agentRef: cheap.ansName,
   })
   assert.equal(noPrice.statusCode, 409)
 
