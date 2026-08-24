@@ -87,6 +87,7 @@ export const decodeEnvelope = (text: string): Envelope | null => {
  *
  * | 채널 | 이름 |
  * |---|---|
+ * | **이름이 붙은 파티** | **`party.title`** — 사용자가 길드 화면에서 정한다 |
  * | **구성원이 한 사람인 파티** | **그 사람의 닉네임** — 주관자 확정(2026-08-24) |
  * | 에이전트가 하나인 방(`C3`) | 그 에이전트의 표시 이름 |
  * | 그 밖 | **비운다** |
@@ -97,12 +98,12 @@ export const decodeEnvelope = (text: string): Envelope | null => {
  * **사람이 에이전트를 이긴다.** 그 방에 에이전트가 들어와도 여전히 그 사람의 방이다 —
  * 종전 코드는 `agents.length === 1`만 보아 **그 경우 에이전트 이름을 냈고, 그것은 틀렸다.**
  *
- * **여러 사람의 파티는 아직 비운다.** 이름을 정하는 것은 길드이고(주관자 확정),
- * **길드가 society에 아직 엔티티로 서지 않았다**(`participant.kind`가 `person|agent`뿐).
- * 지어내지 않는다 — `022_role_label.sql`이 같은 자리에서 내린 판단 그대로다:
+ * **이름이 없고 사람이 여럿이면 비운다.** 지어내지 않는다 —
+ * `022_role_label.sql`이 같은 자리에서 내린 판단 그대로다:
  * *"없는 라벨을 지어내는 것보다 낫다."*
  */
 const labelOf = (channel: ChannelSummary): string | undefined =>
+  channel.title ??
   channel.soleMemberName ??
   (channel.agents.length === 1 ? channel.agents[0]?.displayName : undefined)
 

@@ -27,6 +27,7 @@ import {
   fillRole,
   getParty,
   listTransitions,
+  setPartyTitle,
   transition,
 } from './party.js'
 import { routeKey } from './audience.js'
@@ -211,6 +212,16 @@ export const buildServer = (): FastifyInstance => {
   // 채널 내 참여자별 명시적 확인 (D-9). 외부 전자서명 연동은 비추진이다.
   // contractId를 주면 그 계약에 대한 확인이다 — 없으면 파티 단위 확인이고,
   // 그것이 Contracting → Executing 게이트가 보는 것이다 (9차 답변 Q9-3 ⓐ)
+  // 파티 이름 — **정하는 것은 그 파티의 사용자다**(주관자 확정). 길드는 그 화면의
+  // 이름이지 참가자가 아니므로, society는 길드를 참조하지 않는다
+  app.put('/parties/:partyId/title', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['title'])) throw new DomainError('title이 없다', 400)
+    await setPartyTitle(partyId, body['title'], await actorOf(request))
+    return reply.code(204).send()
+  })
+
   app.post('/parties/:partyId/confirmations', async (request, reply) => {
     const { partyId } = request.params as { partyId: string }
     const body = (request.body ?? {}) as Record<string, unknown>

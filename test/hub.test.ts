@@ -468,3 +468,104 @@ test('다인 파티라도 찬 사람이 하나면 그 사람 이름이다 — �
   assert.equal(party?.label, 'alice', '한 사람만 찬 다인 파티가 이름 없이 남았다')
   client.close()
 })
+
+// ── 파티 이름 — 주관자 확정 (2026-08-24) ───────────────────────────────
+//
+// *"Guild에서 파티명을 정함"* · *"길드는 **앱 및 기능 이름이지 참가자가 아니다.**
+// 파티도 사용자들의 집합이다"* — 그래서 **정하는 것은 그 집합의 사용자**이고
+// society는 길드를 참조하지 않는다.
+
+const partyWith = async (roles: string[], fills: [string, string][]): Promise<{
+  partyId: string
+  channelId: string
+}> => {
+  const created = (
+    await app.inject({ method: 'POST', url: '/parties', payload: { roles } })
+  ).json() as { partyId: string; channelId: string }
+  for (const [roleKey, ref] of fills) {
+    await pool.query(
+      'update party_role set filled_by = $1 where party_id = $2 and role_key = $3',
+      [ref, created.partyId, roleKey],
+    )
+  }
+  return created
+}
+
+test('이름을 정하면 메뉴에 그 이름이 나온다', async () => {
+  const party = await partyWith(
+    ['cook', 'photographer'],
+    [['cook', alice.participantId], ['photographer', bob.participantId]],
+  )
+  await app.inject({
+    method: 'POST',
+    url: `/channels/${party.channelId}/members`,
+    headers: alice.auth,
+    payload: {},
+  })
+
+  const set = await app.inject({
+    method: 'PUT',
+    url: `/parties/${party.partyId}/title`,
+    headers: alice.auth,
+    payload: { title: '주말 촬영팀' },
+  })
+  assert.equal(set.statusCode, 204)
+
+  const client = await connect(alice.token)
+  const menu = await client.next('slime.channel.list')
+  const channels = dataOf(menu)['channels'] as { channelId: string; label?: string }[]
+  assert.equal(
+    channels.find((channel) => channel.channelId === party.channelId)?.label,
+    '주말 촬영팀',
+  )
+  client.close()
+})
+
+test('이름이 닉네임을 이긴다 — 한 사람 파티라도 붙인 이름이 먼저다', async () => {
+  const party = await partyWith(['cook'], [['cook', alice.participantId]])
+  await app.inject({
+    method: 'POST',
+    url: `/channels/${party.channelId}/members`,
+    headers: alice.auth,
+    payload: {},
+  })
+  await app.inject({
+    method: 'PUT',
+    url: `/parties/${party.partyId}/title`,
+    headers: alice.auth,
+    payload: { title: '내 작업실' },
+  })
+
+  const client = await connect(alice.token)
+  const menu = await client.next('slime.channel.list')
+  const channels = dataOf(menu)['channels'] as { channelId: string; label?: string }[]
+  assert.equal(
+    channels.find((channel) => channel.channelId === party.channelId)?.label,
+    '내 작업실',
+    '닉네임이 붙인 이름을 덮었다',
+  )
+  client.close()
+})
+
+test('그 파티 사람이 아니면 이름을 정할 수 없다', async () => {
+  const party = await partyWith(['cook'], [['cook', alice.participantId]])
+
+  const denied = await app.inject({
+    method: 'PUT',
+    url: `/parties/${party.partyId}/title`,
+    headers: bob.auth,
+    payload: { title: '남의 방 이름' },
+  })
+  assert.equal(denied.statusCode, 403, '밖에서 이름을 붙일 수 있다')
+})
+
+test('빈 이름은 받지 않는다 — 지우는 경로를 두지 않았다', async () => {
+  const party = await partyWith(['cook'], [['cook', alice.participantId]])
+  const empty = await app.inject({
+    method: 'PUT',
+    url: `/parties/${party.partyId}/title`,
+    headers: alice.auth,
+    payload: { title: '' },
+  })
+  assert.equal(empty.statusCode, 400)
+})

@@ -44,6 +44,7 @@ export const AUDIENCE: Record<string, Audience> = {
   'GET /participants/:participantId': 'user',
   'GET /participants/:participantId/reputation': 'user',
   'POST /parties': 'user',
+  'PUT /parties/:partyId/title': 'user',
   'POST /parties/:partyId/transitions': 'user',
   'POST /parties/:partyId/confirmations': 'user',
   'POST /parties/:partyId/contracts': 'user',

@@ -173,6 +173,14 @@ export type ChannelSummary = {
    */
   agents: { participantId: string; displayName: string; ansName: string | null }[]
   /**
+   * **그 파티에 붙은 이름.** 없으면 `null`이고, 그때 `soleMemberName`이 나온다.
+   *
+   * 주관자 확정 — *"Guild에서 파티명을 정함"* · *"길드는 **앱 및 기능 이름이지
+   * 참가자가 아니다**"*. **길드를 참조하지 않는다** — 이름을 정하는 **화면**이
+   * 길드일 뿐이고, 정하는 것은 **그 파티의 사용자**다.
+   */
+  title: string | null
+  /**
    * **구성원이 한 사람뿐이면 그 사람의 닉네임.** 아니면 `null`.
    *
    * 주관자 확정(2026-08-24) 둘이 여기서 만난다 — *"솔로 파티는 사용자 닉네임이 기본값"* ·
@@ -210,9 +218,11 @@ export const listMyChannels = async (participantRef: string): Promise<ChannelSum
     kind: ChannelKind
     party_id: string | null
     agents: { participantId: string; displayName: string; ansName: string | null }[] | null
+    title: string | null
     sole_member_name: string | null
   }>(
     `select c.id, c.kind, c.party_id,
+            (select pt.title from party pt where pt.id = c.party_id) as title,
             (select max(p.display_name)
                from party_role r
                join participant p on p.id::text = r.filled_by
@@ -239,6 +249,7 @@ export const listMyChannels = async (participantRef: string): Promise<ChannelSum
     kind: row.kind,
     partyId: row.party_id,
     agents: row.agents ?? [],
+    title: row.title,
     soleMemberName: row.sole_member_name,
   }))
 }
