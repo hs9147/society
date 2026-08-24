@@ -1,0 +1,329 @@
+import type { FastifyInstance } from 'fastify'
+import type { WebSocket } from '@fastify/websocket'
+import { resolveActor } from './auth.js'
+import { DomainError } from './errors.js'
+import {
+  type ChannelSummary,
+  type Message,
+  listMessages,
+  listMyChannels,
+  postMessage,
+} from './messaging.js'
+
+/**
+ * Hub — **디바이스가 붙는 자리** (`ADR-1` 안 A).
+ *
+ * 종전까지 이 자리에 선 것은 slime `hub-dev`였고, 그것은 **대역이다** —
+ * 인증도 영속화도 다중 사용자도 없이 데모 채널 다섯을 상수로 들고 있었다.
+ * 여기가 그 셋을 채운다.
+ *
+ * **계획 산출(`VariantPlanner`)은 아직 여기 없다.** 그것은 slime `core`에 있고,
+ * `core`는 지금 JS 라이브러리로 나오지 않는다(`@JsExport` 0건 · `binaries.library()` 없음).
+ * **없는 것을 있는 척 흉내 내지 않는다** — 계획을 여기서 다시 구현하면 계획을 내는
+ * 곳이 둘이 되고, 그 순간 둘은 갈린다. 전송·인증·영속화·격리까지가 이 파일의 몫이다.
+ *
+ * @see docs/hub.md
+ */
+
+/** CloudEvents 1.0 구조화 모드. **slime `EnvelopeCodec`과 같은 바이트여야 한다** */
+export type Envelope = {
+  id: string
+  type: string
+  source: string
+  time?: string
+  taskId?: string
+  stateVersion?: number
+  data?: unknown
+}
+
+/**
+ * **`slime.core.channel.EnvelopeCodec.encode`의 짝이다.**
+ *
+ * 확장 속성 이름(`slimetaskid`·`slimestateversion`)은 CloudEvents가 소문자만
+ * 허용하므로 그 모양 그대로다 — 바꾸면 렌더러가 봉투를 버린다.
+ */
+export const encodeEnvelope = (envelope: Envelope): string => {
+  const wire: Record<string, unknown> = {
+    specversion: '1.0',
+    id: envelope.id,
+    type: envelope.type,
+    source: envelope.source,
+  }
+  if (envelope.time !== undefined) wire['time'] = envelope.time
+  if (envelope.taskId !== undefined) wire['slimetaskid'] = envelope.taskId
+  if (envelope.stateVersion !== undefined) wire['slimestateversion'] = envelope.stateVersion
+  if (envelope.data !== undefined) wire['data'] = envelope.data
+  return JSON.stringify(wire)
+}
+
+/** 읽을 수 없는 봉투는 **폐기한다**(`P7`). 던지지 않고 `null`을 준다 */
+export const decodeEnvelope = (text: string): Envelope | null => {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null
+  const obj = parsed as Record<string, unknown>
+  const { id, type, source } = obj
+  if (typeof id !== 'string' || typeof type !== 'string' || typeof source !== 'string') return null
+
+  const envelope: Envelope = { id, type, source }
+  if (typeof obj['time'] === 'string') envelope.time = obj['time']
+  if (typeof obj['slimetaskid'] === 'string') envelope.taskId = obj['slimetaskid']
+  if (typeof obj['slimestateversion'] === 'number') {
+    envelope.stateVersion = obj['slimestateversion']
+  }
+  if (obj['data'] !== undefined && obj['data'] !== null) envelope.data = obj['data']
+  return envelope
+}
+
+/**
+ * 메뉴에 적을 이름.
+ *
+ * **society가 아는 사실만 낸다.** 에이전트 방(`C3`)은 Directory의 `display_name`이
+ * 그 이름이고, 그것이 정본이다(`V-4` — 변환은 사실을 소유한 쪽이 낸다).
+ *
+ * **`C1`·`C4`에는 이름을 둘 자리가 스키마에 없다**(`channel`에도 `party`에도 이름
+ * 컬럼이 없다). 그래서 **비운다.** `hub-dev`가 `"우리 파티"`·`"등산 길드"`로 적던
+ * 것은 데모 상수였고, 여기서 같은 낱말을 지어내면 **화면이 society가 모르는 것을
+ * 말하게 된다.** 이름을 갖는 것이 맞다면 그것은 스키마 결정이지 Hub의 재량이 아니다.
+ */
+const labelOf = (channel: ChannelSummary): string | undefined =>
+  channel.agents.length === 1 ? channel.agents[0]?.displayName : undefined
+
+const menuEnvelope = (channels: ChannelSummary[], id: string): Envelope => ({
+  id,
+  type: 'slime.channel.list',
+  source: 'hub.society',
+  data: {
+    channels: channels.map((channel) => {
+      const label = labelOf(channel)
+      return {
+        channelId: channel.channelId,
+        kind: channel.kind,
+        ...(label === undefined ? {} : { label }),
+      }
+    }),
+  },
+})
+
+const wireMessage = (message: Message): Record<string, unknown> => ({
+  seq: message.seq,
+  id: message.id,
+  authorKind: message.authorKind,
+  authorRef: message.authorRef,
+  body: message.body,
+  systemEvent: message.systemEvent,
+  file: message.file,
+  createdAt: message.createdAt.toISOString(),
+})
+
+/**
+ * 지금 붙어 있는 연결들. **채널별이 아니라 연결별로 둔다** — 한 사람이 여러 기기로
+ * 붙을 수 있고, 각 기기가 다른 채널을 보고 있을 수 있다.
+ */
+type Connection = {
+  socket: WebSocket
+  participantId: string
+  /** 이 연결이 지금 구독한 채널. 고르기 전에는 `null` */
+  channelId: string | null
+}
+
+const connections = new Set<Connection>()
+
+/**
+ * 같은 채널을 보고 있는 **다른 연결들**에게 민다.
+ *
+ * **구독한 연결에만 간다.** 채널을 고르지 않은 연결에 밀면 그 사람이 열지 않은 방의
+ * 내용이 그 기기에 도착한다 — 화면에 안 그려도 **이미 건너간 것**이다.
+ */
+const broadcast = (channelId: string, envelope: Envelope, except?: Connection): void => {
+  const text = encodeEnvelope(envelope)
+  for (const connection of connections) {
+    if (connection === except) continue
+    if (connection.channelId !== channelId) continue
+    try {
+      connection.socket.send(text)
+    } catch {
+      // 끊긴 소켓 하나가 나머지 전달을 막지 않는다. 정리는 close 처리기가 한다
+    }
+  }
+}
+
+/**
+ * 핸드셰이크에서 토큰을 꺼낸다.
+ *
+ * 두 자리를 본다. **브라우저는 WebSocket에 헤더를 붙일 수 없어서** 서브프로토콜이
+ * 유일한 표준 통로다(`Sec-WebSocket-Protocol: bearer, <token>`). 헤더 쪽은 시험과
+ * 서버 간 호출을 위한 것이다.
+ *
+ * **질의 문자열은 받지 않는다.** 토큰이 접근 로그와 리퍼러에 그대로 남는다.
+ */
+const tokenOfHandshake = (headers: Record<string, string | string[] | undefined>): string | null => {
+  const authorization = headers['authorization']
+  if (typeof authorization === 'string' && authorization.startsWith('Bearer ')) {
+    return authorization.slice('Bearer '.length)
+  }
+  const protocol = headers['sec-websocket-protocol']
+  const parts = (Array.isArray(protocol) ? protocol.join(',') : (protocol ?? ''))
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+  if (parts[0] === 'bearer' && parts[1] !== undefined) return parts[1]
+  return null
+}
+
+/**
+ * `/channel`을 연다.
+ *
+ * **인증은 업그레이드 전에 끝난다.** 소켓을 열어 두고 첫 봉투로 토큰을 받는 쪽으로
+ * 풀면 **인증되지 않은 연결이 열려 있는 창**이 생긴다 — afo가 검증 키를 두고 같은
+ * 판단을 했다: *"그 상태로 서 있는 서버가 없는 서버보다 위험하다."*
+ */
+export const attachHub = (app: FastifyInstance): void => {
+  app.get(
+    '/channel',
+    {
+      websocket: true,
+      /**
+       * **업그레이드 전에 판정한다.** 여기서 던지면 소켓이 열리지 않고 `401`이 나간다 —
+       * 토큰 검증까지 여기서 끝내지 않는 이유는 하나다: `resolveActor`는 DB를 타므로
+       * **핸드셰이크를 붙잡는다.** 있는지 없는지만 보고, 맞는지는 연결 직후에 본다.
+       */
+      preValidation: async (request) => {
+        const headers = request.headers as Record<string, string | string[] | undefined>
+        if (tokenOfHandshake(headers) === null) throw new DomainError('인증이 필요하다', 401)
+      },
+    },
+    (socket, request) => {
+      void (async () => {
+        const token = tokenOfHandshake(
+          request.headers as Record<string, string | string[] | undefined>,
+        )
+        if (token === null) {
+          socket.close(1008, '인증이 필요하다')
+          return
+        }
+
+        let participantId: string
+        try {
+          participantId = await resolveActor(token)
+        } catch {
+          // 왜 거부됐는지는 남기지 않는다 — 토큰을 맞춰 볼 여지를 주지 않는다
+          socket.close(1008, '인증이 필요하다')
+          return
+        }
+
+        const connection: Connection = { socket, participantId, channelId: null }
+        connections.add(connection)
+        socket.on('close', () => connections.delete(connection))
+
+        let counter = 0
+        const nextId = (prefix: string): string => `${prefix}-${participantId}-${++counter}`
+        const push = (envelope: Envelope): void => {
+          try {
+            socket.send(encodeEnvelope(envelope))
+          } catch {
+            // 끊긴 뒤의 전송이다. close 처리기가 정리한다
+          }
+        }
+
+        /** **메뉴는 토큰에서 나온 신원으로만 낸다.** 요청이 가리키게 두면 남의 방이 열린다 */
+        const myChannels = async (): Promise<ChannelSummary[]> => listMyChannels(participantId)
+
+        push(menuEnvelope(await myChannels(), nextId('menu')))
+
+        socket.on('message', (raw: { toString(): string }) => {
+          void (async () => {
+            const envelope = decodeEnvelope(raw.toString())
+            if (envelope === null) return
+            const data = (
+              typeof envelope.data === 'object' && envelope.data !== null ? envelope.data : {}
+            ) as Record<string, unknown>
+
+            const fail = (message: string): void => {
+              push({
+                id: nextId('err'),
+                type: 'slime.channel.error',
+                source: 'hub.society',
+                data: { about: envelope.id, message },
+              })
+            }
+
+            const channelId = typeof data['channelId'] === 'string' ? data['channelId'] : null
+            if (channelId === null) {
+              fail('channelId가 없다')
+              return
+            }
+
+            // **구독도 발신도 매번 다시 확인한다.** 연결 시점의 목록을 들고 있으면
+            // 방에서 나간 사람의 소켓이 그대로 열려 있는 동안 계속 통한다
+            const allowed = (await myChannels()).some((c) => c.channelId === channelId)
+            if (!allowed) {
+              fail('그 채널의 구성원이 아니다')
+              return
+            }
+
+            if (envelope.type === 'slime.channel.select') {
+              connection.channelId = channelId
+              // **끊겼다 붙은 자리부터 준다.** `after`가 없으면 처음부터다 —
+              // 처음 여는 것과 이어 붙는 것이 같은 봉투 하나로 처리된다
+              const after = typeof data['after'] === 'number' ? data['after'] : 0
+              const messages = await listMessages(channelId, after)
+              push({
+                id: nextId('msgs'),
+                type: 'slime.channel.messages',
+                source: 'hub.society',
+                data: { channelId, after, messages: messages.map(wireMessage) },
+              })
+              return
+            }
+
+            if (envelope.type === 'slime.channel.message') {
+              const body = typeof data['body'] === 'string' ? data['body'] : null
+              if (body === null) {
+                fail('body가 없다')
+                return
+              }
+              let posted
+              try {
+                // `postMessage`가 구성원 여부를 **한 번 더** 본다. 위의 확인과 겹치지만
+                // 이 함수는 Hub 밖에서도 불리므로 자기 검사를 그대로 둔다
+                posted = await postMessage(channelId, participantId, body)
+              } catch (error) {
+                fail(error instanceof DomainError ? error.message : '메시지를 넣지 못했다')
+                return
+              }
+              const appended: Envelope = {
+                id: nextId('msg'),
+                type: 'slime.channel.message',
+                source: 'hub.society',
+                data: {
+                  channelId,
+                  message: {
+                    seq: posted.seq,
+                    id: posted.id,
+                    authorKind: 'user',
+                    authorRef: participantId,
+                    body,
+                  },
+                },
+              }
+              push(appended)
+              broadcast(channelId, appended, connection)
+              return
+            }
+          })()
+        })
+      })()
+    },
+  )
+}
+
+/** 시험이 연결을 남기지 않도록. 서버를 닫아도 소켓은 저절로 사라지지 않는다 */
+export const closeHub = (): void => {
+  for (const connection of connections) connection.socket.close(1001, '서버가 닫힌다')
+  connections.clear()
+}

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import Fastify, { type FastifyInstance } from 'fastify'
+import websocket from '@fastify/websocket'
 import { config } from './config.js'
 import { ping } from './db.js'
 import { getParticipant, listAgents, listPrices, register, registerPrice } from './directory.js'
@@ -32,6 +33,7 @@ import { routeKey } from './audience.js'
 import { choFam } from './display.js'
 import { accrue, consume, creditsFor, creditsOf, erase, grant, refund } from './ledger.js'
 import { listDecisions } from './policy-gate.js'
+import { attachHub } from './hub.js'
 import { hire, listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
@@ -94,6 +96,11 @@ export const registeredRoutes = new Set<string>()
 
 export const buildServer = (): FastifyInstance => {
   const app = Fastify()
+
+  // Hub — 디바이스가 붙는 자리 (`ADR-1` 안 A). **플러그인이 먼저 실려야 `websocket: true`가
+  // 라우트 옵션으로 인식된다.** 캡슐로 감싸는 것이 순서를 보장하는 fastify의 방식이다
+  app.register(websocket)
+  app.register(async (instance) => attachHub(instance))
 
   app.addHook('onRoute', (route) => {
     const methods = Array.isArray(route.method) ? route.method : [route.method]
