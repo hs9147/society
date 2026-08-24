@@ -287,7 +287,7 @@ export const attachHub = (app: FastifyInstance): void => {
               // **계획을 메시지보다 먼저 보낸다.** 렌더러는 계획이 와야 그리고 메시지는
               // 그 위에 얹힌다 — 순서가 뒤집히면 화면이 한 번 비었다가 채워진다
               const summary = (await myChannels()).find((c) => c.channelId === channelId)
-              const plan = summary === undefined ? null : planForChannel(summary, labelOf(summary))
+              const plan = summary === undefined ? null : planForChannel(summary)
               // **`core`가 없으면 계획이 없다.** 그래도 채널은 열린다(`INFRA-13`의 판단)
               if (plan !== null) {
                 push({

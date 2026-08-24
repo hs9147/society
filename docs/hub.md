@@ -146,6 +146,19 @@ afo가 `web` 없이 A2A만 세운 것과 같은 판단이다(`INFRA-13`) — **�
 | **`DeviceView`** | 기본값 `device:web`/`web`. **렌더러가 보내면 그때 정확해진다** |
 | **`ui-intent.ts`의 전이 명령** | 아래 |
 
+#### 5.4 보내는 것은 **계약 형식**이다 (2026-08-24 정정)
+
+`proposal`은 slime `contracts/ui-intent-proposal.schema.json` 그대로다 —
+`agent`가 객체이고, 조각이 `semanticComponents`이며, `risk`·`privacy`가 필수다.
+
+> **처음에는 Kotlin 내부 타입(`IntentProposal`)의 모양으로 보냈다.** slime 파서도 그것을
+> 받고 있었고, **둘 다 총괄이 만든 것이라 서로 맞아서 돌았다.** 계약을 열어 보고서야
+> 어긋난 것을 알았다 — **«서로 맞는 것»과 «계약에 맞는 것»은 다르다.**
+> slime 시험이 이제 **평면 `agentId`를 보내면 던진다.**
+
+**이름은 싣지 않는다.** 계약의 `semanticComponents[]`는 `additionalProperties: false`이고
+**사람이 읽을 이름 칸이 없다** — Kotlin 타입의 `label`은 **Hub가 채우는 자리**다.
+
 > ⚠️ **society의 `UiIntentProposal`은 slime의 `IntentProposal`과 공통 필드가 하나도 없다.**
 > `ui-intent.ts`가 그 사실을 스스로 적어 뒀다 — *"필드 이름은 저장소 내 문서에서 확인된
 > 것만 썼다 … **출시 표면에 연결하기 전에 계약과 대조해야 한다.**"*

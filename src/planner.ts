@@ -64,12 +64,17 @@ const EMPTY_POLICY = JSON.stringify({ gateVersion: 'society/none', rules: [] })
  * 타입이고 `ui-intent.ts`가 그 사실을 스스로 적어 뒀다(*"출시 표면에 연결하기 전에
  * 계약과 대조해야 한다"*). **변환을 여기서 지어내면 `agentRef`가 갈렸던 자리가 한 번 더 난다.**
  *
- * 그래서 지금 싣는 것은 **채널이 확실히 아는 사실**뿐이다 — 그 방이 무엇이고 무엇으로
- * 불리는가. 전이 명령을 옮기는 것은 **계약 대조를 마친 뒤**다.
+ * 그래서 지금 싣는 것은 **채널이 확실히 아는 사실**뿐이다 — 그 방이 무엇인가.
+ * 전이 명령을 옮기는 것은 **계약 대조를 마친 뒤**다.
+ *
+ * **이름을 싣지 않는다.** 계약의 `semanticComponents[]`는
+ * `role`·`contentRef`·`actions`·`risk`·`privacy`만 허용하고(`additionalProperties: false`)
+ * **사람이 읽을 이름 칸이 없다** — Kotlin 내부 타입에는 `label`이 있지만 그것은
+ * **Hub가 채우는 자리**다. 계약 밖으로 나가지 않는다.
  *
  * @returns `contracts/ui-plan.schema.json` 형식. `core`가 없거나 막히면 `null`
  */
-export const planForChannel = (channel: ChannelSummary, label: string | undefined): unknown => {
+export const planForChannel = (channel: ChannelSummary): unknown => {
   const slime = core()
   if (slime === null) return null
 
@@ -80,22 +85,29 @@ export const planForChannel = (channel: ChannelSummary, label: string | undefine
     stateVersion: 1,
     trigger: 'userAction',
     snapshotRef: `snapshot://society/channel/${channel.channelId}`,
+    // **계약 형식이다** — slime `contracts/ui-intent-proposal.schema.json`.
+    // Kotlin 내부 타입(`IntentProposal`)과 모양이 다르고, **보내는 쪽은 계약을 따른다.**
+    // `agent`가 객체이고, 조각이 `semanticComponents`이며, `risk`·`privacy`가 필수다
     proposal: {
+      specVersion: 'slime.ui-intent/1.0',
       proposalId: `society-${channel.channelId}`,
       taskId: channel.channelId,
-      // **society가 낸 것임을 밝힌다.** 감사에서 제안자를 가릴 수 있어야 한다
-      agentId: 'agent:society',
-      trustTier: 'system',
+      agent: {
+        // **society가 낸 것임을 밝힌다.** 감사에서 제안자를 가릴 수 있어야 한다
+        id: 'agent:society',
+        version: '1.0.0',
+        trustTier: 'system',
+      },
       // 관측이 아니라 society가 소유한 사실이므로 추정이 섞이지 않는다
       confidence: 1,
       expiresAt: '2099-01-01T00:00:00Z',
-      components: [
+      semanticComponents: [
         {
           role: 'channel',
           contentRef: `artifact://society/channel/${channel.channelId}`,
-          // **없는 이름을 지어내지 않는다** — `labelOf`가 비운 방은 여기서도 비어 있다
-          ...(label === undefined ? {} : { label }),
-          factual: true,
+          // **계약이 둘을 필수로 둔다.** 채널 목록은 금액도 자산도 담지 않는다
+          risk: 'low',
+          privacy: 'personal',
         },
       ],
     },
