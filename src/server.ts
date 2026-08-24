@@ -100,7 +100,19 @@ export const buildServer = (): FastifyInstance => {
 
   // Hub — 디바이스가 붙는 자리 (`ADR-1` 안 A). **플러그인이 먼저 실려야 `websocket: true`가
   // 라우트 옵션으로 인식된다.** 캡슐로 감싸는 것이 순서를 보장하는 fastify의 방식이다
-  app.register(websocket)
+  app.register(websocket, {
+    options: {
+      /**
+       * **`bearer`만 고른다.** `ws`는 이 콜백이 없으면 **클라이언트가 보낸 첫째를
+       * 그대로 고르고**, 그 값을 `Sec-WebSocket-Protocol` 응답 헤더에 실어 돌려준다.
+       *
+       * 지금은 `['bearer', <token>]` 순서라 우연히 `bearer`가 골라지지만,
+       * **순서가 뒤집히는 순간 토큰이 응답 헤더로 되돌아온다** — 그리고 그것은
+       * 프록시·접근 로그에 남는다. 질의 문자열을 거부한 이유와 같은 자리다.
+       */
+      handleProtocols: (protocols: Set<string>) => (protocols.has('bearer') ? 'bearer' : false),
+    },
+  })
   app.register(async (instance) => attachHub(instance))
 
   app.addHook('onRoute', (route) => {
