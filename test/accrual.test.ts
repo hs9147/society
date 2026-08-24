@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { migrate } from '../src/migrate.js'
 import { buildServer } from '../src/server.js'
-import { type Actor, makeActor, operatorAuth, startIssuer, stopIssuer } from './support.js'
+import { type Actor, ensurePepper, makeActor, operatorAuth, startIssuer, stopIssuer } from './support.js'
 
 const LEDGER_TOKEN = 'accrual-secret'
 const app = buildServer()
@@ -97,6 +97,7 @@ const teamParty = async (): Promise<string> => {
 }
 
 before(async () => {
+  await ensurePepper()
   process.env['LEDGER_INGEST_TOKEN'] = LEDGER_TOKEN
   issuerUrl = await startIssuer()
   await migrate()

@@ -12,7 +12,7 @@ import { pool } from '../src/db.js'
 import { SESSION_COST } from '../src/ledger.js'
 import { migrate } from '../src/migrate.js'
 import { buildServer } from '../src/server.js'
-import { type Actor, makeActor, operatorAuth, startIssuer, stopIssuer } from './support.js'
+import { type Actor, ensurePepper, makeActor, operatorAuth, startIssuer, stopIssuer } from './support.js'
 
 const TOKEN = 'ledger-secret'
 const service = { authorization: `Bearer ${TOKEN}` }
@@ -49,6 +49,7 @@ const post = async (
 }
 
 before(async () => {
+  await ensurePepper()
   process.env['LEDGER_INGEST_TOKEN'] = TOKEN
   issuerUrl = await startIssuer()
   await migrate()

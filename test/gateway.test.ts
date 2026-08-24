@@ -8,7 +8,7 @@ import { migrate } from '../src/migrate.js'
 import { ADOPTION_WINDOW_MS, judgeConsults } from '../src/gateway.js'
 import { pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
-import { type Actor, makeActor, operatorAuth, startIssuer, stopIssuer } from './support.js'
+import { type Actor, ensurePepper, makeActor, operatorAuth, startIssuer, stopIssuer } from './support.js'
 
 /**
  * 상대 에이전트 대역. mentor·ethos·afo 저장소가 이 세션에 없으므로
@@ -38,6 +38,7 @@ let agent: Server
 const endpoints: Record<string, string> = {}
 
 before(async () => {
+  await ensurePepper()
   agent = createServer((request, response) => {
     let raw = ''
     request.on('data', (chunk) => {
@@ -146,7 +147,7 @@ before(async () => {
   await new Promise<void>((resolve) => agent.listen(0, '127.0.0.1', resolve))
   const address = agent.address()
   const base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}/`
-  for (const name of ['mentor.chofam.ans', 'ethos.chofam.ans', 'afo.chofam.ans']) {
+  for (const name of ['mentor.knowledge.v1', 'ethos.decision.v1', 'afo.finance.v1']) {
     endpoints[name] = base
   }
   process.env['AGENT_ENDPOINTS'] = JSON.stringify(endpoints)
@@ -221,7 +222,7 @@ test('ethos 자문이 input-required로 되돌아오고 이어받아 completed�
 
   const channelId = await openChannelWith(alice)
   const started = await consult(channelId, alice, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '예산을 어떻게 잡을까요',
   })
   assert.equal(started.statusCode, 201)
@@ -249,7 +250,7 @@ test('ethos 자문이 input-required로 되돌아오고 이어받아 completed�
   ).json() as { authorKind: string; authorRef: string | null; body: string }[]
   const fromAgent = messages.filter((message) => message.authorKind === 'agent')
   assert.equal(fromAgent.length, 2)
-  assert.equal(fromAgent[0]?.authorRef, agentIds['ethos.chofam.ans'])
+  assert.equal(fromAgent[0]?.authorRef, agentIds['ethos.decision.v1'])
   assert.equal(fromAgent[1]?.body, '정리하면 셋입니다')
 })
 
@@ -259,7 +260,7 @@ test('mentor 요청에 참여자 식별자가 어떤 형태로도 없다', async
 
   const channelId = await openChannelWith(alice)
   const started = await consult(channelId, alice, {
-    ansName: 'mentor.chofam.ans',
+    ansName: 'mentor.knowledge.v1',
     utterance: '벽화 기법을 배우려면',
     skill: 'knowledge-query',
   })
@@ -292,14 +293,14 @@ test('mentor는 서비스 신원, ethos·afo는 사용자 대리로 부른다', 
   const channelId = await openChannelWith(alice)
 
   await consult(channelId, alice, {
-    ansName: 'mentor.chofam.ans',
+    ansName: 'mentor.knowledge.v1',
     utterance: '질문',
     skill: 'knowledge-query',
   })
   assert.equal(received[0]?.authorization, 'Bearer service-secret')
 
   await consult(channelId, alice, {
-    ansName: 'afo.chofam.ans',
+    ansName: 'afo.finance.v1',
     utterance: '질문',
     skill: 'settlement-draft',
   })
@@ -307,7 +308,7 @@ test('mentor는 서비스 신원, ethos·afo는 사용자 대리로 부른다', 
 
   // 인증 없이는 자문을 열 수 없다 — 대리할 신원이 없다
   const missing = await consult(channelId, null, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '질문',
   })
   assert.equal(missing.statusCode, 401)
@@ -319,7 +320,7 @@ test('mentor는 text parts + params.metadata.skillId로 부른다', async () => 
   const channelId = await openChannelWith(alice)
 
   const started = await consult(channelId, alice, {
-    ansName: 'mentor.chofam.ans',
+    ansName: 'mentor.knowledge.v1',
     utterance: '벽화 기법을 배우려면',
     skill: 'knowledge-query',
   })
@@ -331,7 +332,7 @@ test('mentor는 text parts + params.metadata.skillId로 부른다', async () => 
 
   // skill 없이 부르면 상대에 닿기 전에 막는다 — 없으면 INVALID_PARAMS다
   const noSkill = await consult(channelId, alice, {
-    ansName: 'mentor.chofam.ans',
+    ansName: 'mentor.knowledge.v1',
     utterance: '질문',
   })
   assert.equal(noSkill.statusCode, 400)
@@ -342,7 +343,7 @@ test('ethos에는 metadata를 붙이지 않는다 — 방언이 셋이다', asyn
   mode = 'completed'
   const channelId = await openChannelWith(alice)
 
-  await consult(channelId, alice, { ansName: 'ethos.chofam.ans', utterance: '질문' })
+  await consult(channelId, alice, { ansName: 'ethos.decision.v1', utterance: '질문' })
 
   assert.deepEqual(received[0]?.parts, [{ kind: 'text', text: '질문' }])
   assert.equal(received[0]?.metadata, undefined, 'ethos에 metadata가 나갔다')
@@ -354,7 +355,7 @@ test('afo는 {skill, input} 래퍼로 부르고 가명만 나간다', async () =
   const channelId = await openChannelWith(alice)
 
   const started = await consult(channelId, alice, {
-    ansName: 'afo.chofam.ans',
+    ansName: 'afo.finance.v1',
     utterance: '정산 배분을 봐 주세요',
     skill: 'settlement-draft',
   })
@@ -367,7 +368,7 @@ test('afo는 {skill, input} 래퍼로 부르고 가명만 나간다', async () =
 
   // skill을 지정하지 않으면 부르지 않는다 — 카드의 skill id가 호출 키다
   const noSkill = await consult(channelId, alice, {
-    ansName: 'afo.chofam.ans',
+    ansName: 'afo.finance.v1',
     utterance: '질문',
   })
   assert.equal(noSkill.statusCode, 400)
@@ -379,8 +380,8 @@ test('같은 방·같은 사람·같은 발화의 재전송이 같은 세션으�
   const channelId = await openChannelWith(alice)
   const utterance = '같은 질문을 두 번 누른다'
 
-  const first = await consult(channelId, alice, { ansName: 'ethos.chofam.ans', utterance })
-  const again = await consult(channelId, alice, { ansName: 'ethos.chofam.ans', utterance })
+  const first = await consult(channelId, alice, { ansName: 'ethos.decision.v1', utterance })
+  const again = await consult(channelId, alice, { ansName: 'ethos.decision.v1', utterance })
   assert.equal(first.statusCode, 201)
   assert.equal(again.statusCode, 201)
 
@@ -392,7 +393,7 @@ test('같은 방·같은 사람·같은 발화의 재전송이 같은 세션으�
 
   // 발화가 다르면 재시도가 아니라 새 자문이다
   const other = await consult(channelId, alice, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '다른 질문입니다',
   })
   assert.notEqual(received[2]?.messageId, received[0]?.messageId)
@@ -400,7 +401,7 @@ test('같은 방·같은 사람·같은 발화의 재전송이 같은 세션으�
 
   // 부른 사람이 다르면 남의 세션을 물려받지 않는다
   await app.inject({ method: 'POST', url: `/channels/${channelId}/members`, headers: bob.auth })
-  const byBob = await consult(channelId, bob, { ansName: 'ethos.chofam.ans', utterance })
+  const byBob = await consult(channelId, bob, { ansName: 'ethos.decision.v1', utterance })
   assert.notEqual(received[3]?.messageId, received[0]?.messageId)
   assert.notEqual(byBob.body['taskId'], first.body['taskId'])
 
@@ -435,7 +436,7 @@ test('구조화 입력을 못 나르는 상대에는 input을 받지 않는다',
 
   // mentor는 text 방언이라 input을 실을 자리가 없다. 조용히 버리면 호출자는 전달된 줄 안다
   const rejected = await consult(channelId, alice, {
-    ansName: 'mentor.chofam.ans',
+    ansName: 'mentor.knowledge.v1',
     utterance: '질문',
     skill: 'knowledge-query',
     input: { totalInflow: '1000000' },
@@ -455,7 +456,7 @@ test('Task id는 상대가 발급한다 — uuid가 아니어도, 상대끼리 �
   try {
     // 저장에서 깨지면 상대는 일을 다 하고(ethos는 크레딧을 쓰고) society만 답을 잃는다
     const ethos = await consult(channelId, alice, {
-      ansName: 'ethos.chofam.ans',
+      ansName: 'ethos.decision.v1',
       utterance: '불투명 id를 주는 상대',
     })
     assert.equal(ethos.statusCode, 201)
@@ -463,7 +464,7 @@ test('Task id는 상대가 발급한다 — uuid가 아니어도, 상대끼리 �
 
     // 상대마다 id 공간이 따로다 — 다른 상대가 같은 문자열을 줘도 막을 근거가 없다
     const afo = await consult(channelId, alice, {
-      ansName: 'afo.chofam.ans',
+      ansName: 'afo.finance.v1',
       utterance: '정산 배분을 봐 주세요',
       skill: 'settlement-draft',
     })
@@ -492,7 +493,7 @@ test('호명된 발화 하나만 전달된다 — 방의 다른 발화는 나가
   })
 
   await consult(channelId, alice, {
-    ansName: 'mentor.chofam.ans',
+    ansName: 'mentor.knowledge.v1',
     utterance: '벽화 기법을 배우려면',
     skill: 'knowledge-query',
   })
@@ -509,7 +510,7 @@ test('자문을 발의한 사람만 이어받을 수 있다', async () => {
 
   const channelId = await openChannelWith(alice)
   const started = await consult(channelId, alice, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '질문',
   })
 
@@ -528,7 +529,7 @@ test('크레딧 부족은 채널에 남지 않고 발의자에게만 간다 (eth
 
   const channelId = await openChannelWith(alice)
   const started = await consult(channelId, alice, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '질문',
   })
 
@@ -550,7 +551,7 @@ test('안전 게이트 종료는 failed로 삼켜지지 않고 원문이 채널�
 
   const channelId = await openChannelWith(alice)
   const started = await consult(channelId, alice, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '질문',
   })
 
@@ -568,7 +569,7 @@ test('안전 게이트 종료는 failed로 삼켜지지 않고 원문이 채널�
 test('C2~C4 자문은 즉시 발행되고 adopted가 null이다', async () => {
   mode = 'completed'
   const channelId = await openChannelWith(alice)
-  await consult(channelId, alice, { ansName: 'ethos.chofam.ans', utterance: '질문' })
+  await consult(channelId, alice, { ansName: 'ethos.decision.v1', utterance: '질문' })
 
   // 파티 없는 채널은 판정 대상이 아니다
   await pool.query("update channel set kind = 'C3' where id = $1", [channelId])
@@ -596,7 +597,7 @@ test('C1 자문은 72시간 창이 닫히기 전에는 발행되지 않는다', 
     headers: alice.auth,
   })
   const started = await consult(party.channelId, alice, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '질문',
   })
   assert.equal(started.statusCode, 201)
@@ -644,7 +645,7 @@ test('채널 구성원이 아니면 자문을 열 수 없고, Directory에 없�
   const channelId = await openChannelWith(alice)
 
   const notMember = await consult(channelId, bob, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '질문',
   })
   assert.equal(notMember.statusCode, 403)
@@ -670,7 +671,7 @@ test('G-8 — 파티가 없는 채널은 발의자의 솔로 파티가 낸다', 
   const channelId = await openChannelWith(alice)
 
   const started = await consult(channelId, alice, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '질문',
   })
   assert.equal(started.statusCode, 201)
@@ -701,7 +702,7 @@ test('G-8 — 파티 채널은 그 파티가 내고, 다른 파티를 지정하�
   const channelId = rows[0]?.id as string
 
   const started = await consult(channelId, alice, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '질문',
   })
   assert.equal(started.statusCode, 201)
@@ -709,7 +710,7 @@ test('G-8 — 파티 채널은 그 파티가 내고, 다른 파티를 지정하�
 
   // 파티 채널에서 다른 파티를 지정하는 것은 받지 않는다
   const wrong = await consult(channelId, alice, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '다른 질문',
     bearingPartyId: await soloPartyOf(alice),
   })
@@ -721,7 +722,7 @@ test('G-8 — 남의 파티를 지정하면 거부한다', async () => {
   const channelId = await openChannelWith(alice)
 
   const denied = await consult(channelId, alice, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '질문',
     bearingPartyId: await soloPartyOf(bob),
   })
@@ -755,7 +756,7 @@ test('카드를 못 읽은 자문은 발행하지 않고 다음 주기로 미룬
     headers: alice.auth,
   })
   const started = await consult(party.channelId, alice, {
-    ansName: 'ethos.chofam.ans',
+    ansName: 'ethos.decision.v1',
     utterance: '카드 없는 상대',
   })
   assert.equal(started.statusCode, 201)
@@ -776,7 +777,7 @@ test('카드를 못 읽은 자문은 발행하지 않고 다음 주기로 미룬
 
   // 카드가 돌아오면 다음 주기에 나간다 — 미룬 것이지 버린 것이 아니다
   await pool.query(
-    "update consult set agent_id = 'ethos.chofam.ans', agent_version = '1.0.0' where id = $1",
+    "update consult set agent_id = 'ethos.decision.v1', agent_version = '1.0.0' where id = $1",
     [consultId],
   )
   await judgeConsults(future)
