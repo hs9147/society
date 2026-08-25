@@ -52,9 +52,14 @@ AGENT_ENDPOINTS  고정 목록 JSON — 없으면 directory 테스트 1건이 �
 
 | | 상태 |
 |---|---|
-| **Hub** (`ADR-1` 안 A) — `core`를 안고 Envelope 채널을 연다 | ❌ **코드가 없다.** `server.ts`에 `/channels` **REST만** 있다. **총괄 우선순위 ②** |
+| ~~**Hub** (`ADR-1` 안 A)~~ | ✅ **섰다 (2026-08-24~25).** `hub.ts`가 `/channel` WebSocket과 CloudEvents 봉투를, `planner.ts`가 `SLIME_CORE_PATH`로 `core`를 부른다. 인증·영속화·계획·행동·기기·정책 게이트까지 — [`hub.md`](hub.md) |
 | **C2·C4 채널 개설** (`S-9`) | ❌ `messaging.ts:8`이 넷을 선언하는데 `openChannel(` 호출은 **셋 다 `'C1'`** |
 | **`society.recruitment` 발신** | ❌ `outbox.ts:16` 화이트리스트에 **있고 발신처가 0건**. `bin/rehearsal.ts:282`가 이미 적고 있다 |
+
+> ⚠️ **Hub 줄은 이 문서가 «코드가 없다»로 두 판을 서 있었다** — 구현이 끝난 커밋이 이 문서를
+> 고친 커밋보다 뒤에 왔기 때문이다. §16이 스스로 적어 둔 *"**차단만 낡는 것이 아니라 완료도
+> 낡는다**"*가 이 줄에서 그대로 일어났고, **총괄 미구현 목록이 이 줄을 근거로 삼고 있었다.**
+> `src/hub.ts`의 파일 주석도 같은 자리에서 낡아 함께 고쳤다.
 
 **선행 조건은 이미 갖춰졌다** — S-6 Directory와 S-8 Policy Gate가 완료돼 있고(`a416d46`), Agent Card 규격은 2026-08-06에 확정됐다.
 
@@ -75,7 +80,20 @@ AGENT_ENDPOINTS  고정 목록 JSON — 없으면 directory 테스트 1건이 �
 | ~~**S-5**~~ | ~~M1 배포~~ | **막는 것이 없다 — 2026-08-18에 다 닫혔다.** 아래 참조 | — |
 | **S-9** | C4 모집 흐름 · C2 파티 간 채널 | **Directory ↔ a_guild 프로필 경계** 미확정 | a_guild · society |
 | **S-10** | Contract Registry · Reputation | **`D-8` 집계식 — M3 전으로 연기.** 미확정이 아니라 **연기다**([아키텍처 §159](society-architecture.md)) — 공개 범위는 확정됐고 집계식만 남았다 | 주관자 |
-| **S-11** | F5b 환류 수신 · A2A 인바운드 | **terra T-M3 선행** — terra는 T-4까지 와 있다 | terra |
+| **S-11** | F5b 환류 수신 · A2A 인바운드 | **terra T-M3 선행** — ~~terra는 T-4까지 와 있다~~ **T-6까지 왔다**(`src/core/finding/` 존재). 남은 것은 **T-7**이고, ⚠️ **그 T-7의 착수 조건에 «society M4»가 적혀 있다** — 아래 | terra |
+
+> ⚠️ **`S-11` ↔ terra `T-7`은 서로를 기다리고 있다** (2026-08-25 실측).
+>
+> | | 착수 조건에 적힌 것 |
+> |---|---|
+> | society `S-11`(=`M4`) | *"S-2, S-4, **terra T-M3**"* |
+> | terra `T-7` | *"T-6, **society M4**"* |
+>
+> **양쪽 다 계약은 이미 확정해 두었다** — 응답 형태 `{ posted, channelPid, reason }`, `reason` 열거 4종, `channelPid` HMAC 규약까지 `work-order.md` §S-11에 적혀 있다. **없는 것은 합의가 아니라 첫 걸음이다.**
+>
+> terra 쪽 `feasible-scope.md`가 같은 형태의 사고를 이미 기록해 두었다 — *"둘 다 상대를 기다린다고 적혀 있었고, **실제로는 둘 다 서 있었다. 서로가 서로의 근거였다**"*(mentor Agent Card 건). **여기서 그것이 반복되고 있다.**
+>
+> **terra 쪽 완료 기준은 society를 요구하지 않는다** — terra `work-order.md`가 *"**게시 자체는 완료 기준이 아니다** — 게시는 society의 결정이므로 terra 작업의 완료가 남의 판단에 걸리면 안 된다"*고 적었다. 즉 **terra는 리포트 산출까지 혼자 갈 수 있고**, society가 기다릴 것은 그 뒤의 왕복뿐이다.
 
 ### `S-5`의 2단 연쇄는 풀렸다 (2026-08-18) — **이 줄이 낡아서 다른 저장소를 세워 뒀다**
 
