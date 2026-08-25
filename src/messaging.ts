@@ -22,20 +22,39 @@ export type Message = {
   createdAt: Date
 }
 
-/** 시스템 메시지를 남기고 그 id를 돌려준다 — 전이는 이 id로 상호 참조한다 (아키텍처 §5) */
+/**
+ * 시스템 메시지를 남기고 **넣은 줄을 그대로 돌려준다** — 전이는 이 id로 상호
+ * 참조한다 (아키텍처 §5).
+ *
+ * **`seq`까지 돌려주는 이유** — Hub가 이 메시지를 화면에 밀어야 하는데, 종전에는
+ * 자리를 몰라 **방 전체를 읽어 끝줄을 집었다.** 넣은 쪽이 이미 아는 것을
+ * 버리고 다시 찾은 셈이다.
+ */
 export const appendSystemMessage = async (
   client: PoolClient,
   channelId: string,
   event: 'membership' | 'transition',
   body: string,
-): Promise<string> => {
+): Promise<Message> => {
   const id = randomUUID()
-  await client.query(
+  const { rows } = await client.query<{ seq: string; created_at: Date }>(
     `insert into message (id, channel_id, author_kind, body, system_event)
-     values ($1, $2, 'system', $3, $4)`,
+     values ($1, $2, 'system', $3, $4)
+     returning seq, created_at`,
     [id, channelId, body, event],
   )
-  return id
+  const row = rows[0]
+  if (row === undefined) throw new Error('시스템 메시지를 넣지 못했다')
+  return {
+    seq: Number(row.seq),
+    id,
+    authorKind: 'system',
+    authorRef: null,
+    body,
+    systemEvent: event,
+    file: null,
+    createdAt: row.created_at,
+  }
 }
 
 export const openChannel = async (
@@ -172,6 +191,30 @@ export type ChannelSummary = {
    * mentor·afo·ethos로 갈린다
    */
   agents: { participantId: string; displayName: string; ansName: string | null }[]
+  /**
+   * **그 파티에 붙은 이름.** 없으면 `null`이고, 그때 `soleMemberName`이 나온다.
+   *
+   * 주관자 확정 — *"Guild에서 파티명을 정함"* · *"길드는 **앱 및 기능 이름이지
+   * 참가자가 아니다**"*. **길드를 참조하지 않는다** — 이름을 정하는 **화면**이
+   * 길드일 뿐이고, 정하는 것은 **그 파티의 사용자**다.
+   */
+  title: string | null
+  /**
+   * **구성원이 한 사람뿐이면 그 사람의 닉네임.** 아니면 `null`.
+   *
+   * 주관자 확정(2026-08-24) 둘이 여기서 만난다 — *"솔로 파티는 사용자 닉네임이 기본값"* ·
+   * ***"솔로는 1명 파티이고 구분 불필요."***
+   *
+   * **`role_key = 'solo'`를 보지 않는다.** 그것으로 판정하면 *"솔로 파티"*가 특별한
+   * 종류가 되는데, **특별할 것이 없다 — 사람이 하나인 파티일 뿐이다.**
+   * 인원으로 판정하면 다인 파티에 아직 한 사람만 찬 경우도 같은 답을 내고,
+   * **그것이 틀린 답이 아니다.**
+   *
+   * **복사하지 않고 조인해서 낸다.** `party`에 이름을 박아 두면 닉네임을 고쳤을 때
+   * 파티명이 따라가지 않고, **같은 것을 둘이 가지면 갈린다**(`agentRef`가 갈렸던 자리).
+   * *"기본값"*은 저장된 값이 아니라 **비어 있을 때 나오는 값**이다.
+   */
+  soleMemberName: string | null
 }
 
 /**
@@ -194,8 +237,17 @@ export const listMyChannels = async (participantRef: string): Promise<ChannelSum
     kind: ChannelKind
     party_id: string | null
     agents: { participantId: string; displayName: string; ansName: string | null }[] | null
+    title: string | null
+    sole_member_name: string | null
   }>(
     `select c.id, c.kind, c.party_id,
+            (select pt.title from party pt where pt.id = c.party_id) as title,
+            (select max(p.display_name)
+               from party_role r
+               join participant p on p.id::text = r.filled_by
+              where r.party_id = c.party_id
+             having count(*) = 1
+            ) as sole_member_name,
             (select json_agg(json_build_object(
                       'participantId', p.id,
                       'displayName', p.display_name,
@@ -216,5 +268,7 @@ export const listMyChannels = async (participantRef: string): Promise<ChannelSum
     kind: row.kind,
     partyId: row.party_id,
     agents: row.agents ?? [],
+    title: row.title,
+    soleMemberName: row.sole_member_name,
   }))
 }

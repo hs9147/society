@@ -1,0 +1,625 @@
+import assert from 'node:assert/strict'
+import { after, before, test } from 'node:test'
+import { pool } from '../src/db.js'
+import { decodeEnvelope, encodeEnvelope } from '../src/hub.js'
+import { migrate } from '../src/migrate.js'
+import { planForChannel } from '../src/planner.js'
+import { buildServer } from '../src/server.js'
+import { type Actor, ensurePepper, makeActor, startIssuer, stopIssuer } from './support.js'
+
+/**
+ * 계획 산출 — **society Hub가 slime `core`를 불러 계획을 낸다** (`ADR-1` 안 A).
+ *
+ * **이 시험은 `SLIME_CORE_PATH`가 있을 때만 돈다.** 없으면 건너뛴다 —
+ * `core` 산출물은 slime 저장소의 Gradle 빌드에서 나오고 이 저장소에 없다.
+ * **건너뛰는 것을 통과로 적지 않는다**(`t.skip`).
+ */
+
+const CORE = process.env['SLIME_CORE_PATH']
+
+/**
+ * 봉투가 올 때까지 기다린다.
+ *
+ * **고정 대기를 쓰지 않는다.** 첫 계획은 `core`(152KB UMD)를 콜드 로드하므로
+ * 다른 요청보다 느리고, 그 한 번 때문에 시험이 간헐적으로 빨개진다 — 실제로 겪었다.
+ */
+const waitFor = async (
+  seen: { type: string }[],
+  type: string,
+  timeoutMs = 5000,
+): Promise<void> => {
+  const until = Date.now() + timeoutMs
+  while (Date.now() < until) {
+    if (seen.some((e) => e.type === type)) return
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
+const app = buildServer()
+let alice: Actor
+let origin: string
+
+before(async () => {
+  await ensurePepper()
+  await startIssuer()
+  await migrate()
+  alice = await makeActor(app, `planner-${Date.now()}`)
+  await app.listen({ port: 0, host: '127.0.0.1' })
+  const address = app.server.address()
+  assert.ok(address !== null && typeof address === 'object')
+  origin = `ws://127.0.0.1:${address.port}`
+})
+
+after(async () => {
+  await stopIssuer()
+  await app.close()
+  await pool.end()
+})
+
+test('채널을 고르면 계획이 온다 — 그리고 메시지보다 먼저다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음 — slime 산출물이 있어야 돈다')
+    return
+  }
+
+  const created = await app.inject({ method: 'POST', url: '/channels', payload: {} })
+  const channelId = created.json().id as string
+  await app.inject({
+    method: 'POST',
+    url: `/channels/${channelId}/members`,
+    headers: alice.auth,
+    payload: {},
+  })
+
+  const socket = new WebSocket(`${origin}/channel`, ['bearer', alice.token])
+  const seen: { type: string; data: unknown }[] = []
+  socket.addEventListener('message', (event: { data: unknown }) => {
+    const envelope = decodeEnvelope(String(event.data))
+    if (envelope !== null) seen.push({ type: envelope.type, data: envelope.data })
+  })
+  await new Promise<void>((resolve) => socket.addEventListener('open', () => resolve()))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+
+  socket.send(
+    encodeEnvelope({ id: 'p1', type: 'slime.channel.select', source: 'test', data: { channelId } }),
+  )
+  await waitFor(seen, 'slime.channel.messages')
+  socket.close()
+
+  const planAt = seen.findIndex((e) => e.type === 'slime.ui-plan')
+  const messagesAt = seen.findIndex((e) => e.type === 'slime.channel.messages')
+
+  assert.ok(planAt >= 0, '계획이 오지 않았다 — core를 부르지 못했다')
+  // **순서가 계약이다.** 메시지가 먼저 오면 화면이 한 번 비었다가 채워진다
+  assert.ok(planAt < messagesAt, '계획이 메시지보다 늦게 왔다')
+
+  const plan = seen[planAt]?.data as Record<string, unknown>
+  // 계획은 slime이 냈다 — society가 지어낸 모양이 아니라 계약 형식이어야 한다
+  assert.equal(plan['specVersion'], 'slime.ui-plan/1.0')
+  assert.equal(plan['taskId'], channelId)
+  assert.ok(typeof plan['planId'] === 'string' && plan['planId'].length > 0)
+})
+
+test('파티 채널이면 전이 버튼이 한글 이름으로 나온다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  await app.inject({
+    method: 'POST',
+    url: `/channels/${party.channelId}/members`,
+    headers: alice.auth,
+    payload: {},
+  })
+
+  const socket = new WebSocket(`${origin}/channel`, ['bearer', alice.token])
+  const seen: { type: string; data: unknown }[] = []
+  socket.addEventListener('message', (event: { data: unknown }) => {
+    const envelope = decodeEnvelope(String(event.data))
+    if (envelope !== null) seen.push({ type: envelope.type, data: envelope.data })
+  })
+  await new Promise<void>((resolve) => socket.addEventListener('open', () => resolve()))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  socket.send(
+    encodeEnvelope({
+      id: 'p2',
+      type: 'slime.channel.select',
+      source: 'test',
+      data: { channelId: party.channelId },
+    }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  socket.close()
+
+  const plan = seen.find((e) => e.type === 'slime.ui-plan')?.data as Record<string, unknown>
+  assert.ok(plan !== undefined, '계획이 오지 않았다')
+
+  const components = plan['components'] as {
+    componentId: string
+    pattern: string
+    accessibility?: { name?: string }
+  }[]
+  const buttons = components.filter((c) => c.pattern === 'SemanticAction')
+
+  // `Draft`에서 갈 수 있는 곳은 `Recruiting`·`Cancelled` 둘이다
+  assert.equal(buttons.length, 2, `버튼이 둘이 아니다: ${buttons.map((b) => b.componentId).join(', ')}`)
+
+  // **이름이 행동 ID가 아니라 사람의 말이어야 한다.** `actionLabels`가 그것을 나르고,
+  // 그것이 없으면 화면에 `Recruiting`이라는 영어 상태명이 그대로 뜬다
+  const names = buttons.map((b) => b.accessibility?.name).sort()
+  assert.deepEqual(names, ['모집 시작', '파티 철회'].sort())
+})
+
+test('증적이 필요한 전이는 버튼이 되지 않는다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+
+  // `Settling`으로 옮긴다. **FSM을 걷지 않고 상태만 놓는다** — 여기서 재는 것은
+  // 전이 규칙이 아니라 **그 상태에서 무엇을 버튼으로 그리는가**이다
+  await pool.query('update party set state = $1 where id = $2', ['Settling', party.partyId])
+
+  const summary = { channelId: party.channelId, partyId: party.partyId, title: null,
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+  const planned = await planForChannel(summary)
+  assert.ok(planned !== null, '계획이 없다')
+
+  const buttons = (planned.plan as { components: { pattern: string; accessibility?: { name?: string } }[] })
+    .components.filter((c) => c.pattern === 'SemanticAction')
+
+  // `Settling → Completed`는 증적이 필수인데(`ui-intent.ts`의 `requires`)
+  // `slime.user.action` 봉투에 증적을 실을 자리가 없다 — **그리면 반드시 409다**
+  assert.equal(buttons.length, 0, `그리면 안 될 버튼이 나왔다: ${buttons.map((b) => b.accessibility?.name).join(', ')}`)
+  assert.equal(planned.actions.size, 0, '행동 표에도 남으면 안 된다')
+})
+
+test('행동 표가 후보를 전부 짝짓는다 — 점이 든 역할까지', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  // `Contracting → Executing`은 역할 이름이 `contract.confirm`이다 — **점이 들어 있다.**
+  // `componentId`를 `.`로 쪼개는 구현이면 여기서 깨진다
+  await pool.query('update party set state = $1 where id = $2', ['Contracting', party.partyId])
+
+  const summary = { channelId: party.channelId, partyId: party.partyId, title: null,
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+  const planned = await planForChannel(summary)
+  assert.ok(planned !== null)
+
+  assert.deepEqual([...planned.actions.values()], ['Executing'])
+})
+
+/**
+ * 행동 수신 — **버튼이 실제로 눌린다.**
+ *
+ * 앞의 시험들이 *"무엇을 그리는가"*를 봤다면 여기는 *"눌렀을 때 무엇이 일어나는가"*다.
+ */
+test('버튼을 누르면 전이가 실행되고 계획이 갱신된다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  await app.inject({
+    method: 'POST',
+    url: `/channels/${party.channelId}/members`,
+    headers: alice.auth,
+    payload: {},
+  })
+
+  const socket = new WebSocket(`${origin}/channel`, ['bearer', alice.token])
+  const seen: { type: string; data: Record<string, unknown> }[] = []
+  socket.addEventListener('message', (event: { data: unknown }) => {
+    const envelope = decodeEnvelope(String(event.data))
+    if (envelope !== null) {
+      seen.push({ type: envelope.type, data: (envelope.data ?? {}) as Record<string, unknown> })
+    }
+  })
+  await new Promise<void>((resolve) => socket.addEventListener('open', () => resolve()))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+
+  socket.send(
+    encodeEnvelope({
+      id: 'a1',
+      type: 'slime.channel.select',
+      source: 'test',
+      data: { channelId: party.channelId },
+    }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 800))
+
+  // 화면에 뜬 «모집 시작» 버튼의 행동 ID를 계획에서 그대로 집는다 —
+  // **렌더러가 하는 일을 그대로 한다.** 시험이 ID를 지어내면 배선을 재는 것이 아니다
+  const plan = seen.find((e) => e.type === 'slime.ui-plan')?.data as {
+    components: { actionId?: string; accessibility?: { name?: string } }[]
+  }
+  const start = plan.components.find((c) => c.accessibility?.name === '모집 시작')?.actionId
+  assert.ok(start !== undefined, '«모집 시작» 버튼이 없다')
+
+  seen.length = 0
+  socket.send(
+    encodeEnvelope({ id: 'a2', type: 'slime.user.action', source: 'test', data: { actionId: start } }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 1200))
+  socket.close()
+
+  assert.equal(
+    seen.filter((e) => e.type === 'slime.channel.error').length,
+    0,
+    `거부됐다: ${JSON.stringify(seen.filter((e) => e.type === 'slime.channel.error'))}`,
+  )
+
+  // ① 상태가 실제로 움직였다
+  const after = (await app.inject({ method: 'GET', url: `/parties/${party.partyId}` })).json()
+  assert.equal(after.state, 'Recruiting')
+
+  // ② 새 계획이 왔고 버튼이 갈렸다 — `Recruiting`에서는 «충원 완료»가 나온다
+  const next = seen.find((e) => e.type === 'slime.ui-plan')?.data as {
+    components: { accessibility?: { name?: string } }[]
+  }
+  assert.ok(next !== undefined, '계획이 갱신되지 않았다')
+  const names = next.components.map((c) => c.accessibility?.name)
+  assert.ok(!names.includes('모집 시작'), '누른 버튼이 그대로 남아 있다')
+
+  // ③ 전이가 남긴 시스템 메시지가 화면으로 갔다 — DB에만 남기면 화면은 모른다
+  const system = seen.find((e) => e.type === 'slime.channel.message')
+  assert.ok(system !== undefined, '시스템 메시지가 오지 않았다')
+  assert.match(String((system.data['message'] as Record<string, unknown>)['body']), /Draft → Recruiting/)
+})
+
+test('막힌 전이는 도메인의 말로 거부된다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  await app.inject({
+    method: 'POST',
+    url: `/channels/${party.channelId}/members`,
+    headers: alice.auth,
+    payload: {},
+  })
+  // 역할이 비어 있는 채로 `Recruiting`에 둔다 — «충원 완료» 버튼은 그려지지만
+  // `assertGuard`가 막는다. **planner가 가드를 복제하지 않는다는 뜻이다**
+  await pool.query('update party set state = $1 where id = $2', ['Recruiting', party.partyId])
+
+  const socket = new WebSocket(`${origin}/channel`, ['bearer', alice.token])
+  const seen: { type: string; data: Record<string, unknown> }[] = []
+  socket.addEventListener('message', (event: { data: unknown }) => {
+    const envelope = decodeEnvelope(String(event.data))
+    if (envelope !== null) {
+      seen.push({ type: envelope.type, data: (envelope.data ?? {}) as Record<string, unknown> })
+    }
+  })
+  await new Promise<void>((resolve) => socket.addEventListener('open', () => resolve()))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  socket.send(
+    encodeEnvelope({
+      id: 'b1',
+      type: 'slime.channel.select',
+      source: 'test',
+      data: { channelId: party.channelId },
+    }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 800))
+
+  const plan = seen.find((e) => e.type === 'slime.ui-plan')?.data as {
+    components: { actionId?: string; accessibility?: { name?: string } }[]
+  }
+  const go = plan.components.find((c) => c.accessibility?.name?.includes('충원 완료'))?.actionId
+  assert.ok(go !== undefined, '«충원 완료» 버튼이 없다 — 상황상 막힌 것은 그려야 한다')
+
+  seen.length = 0
+  socket.send(
+    encodeEnvelope({ id: 'b2', type: 'slime.user.action', source: 'test', data: { actionId: go } }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 800))
+
+  // **모르는 행동도 거부된다** — 이 연결의 계획에 없던 ID다
+  socket.send(
+    encodeEnvelope({ id: 'b3', type: 'slime.user.action', source: 'test', data: { actionId: 'act.Completed' } }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  socket.close()
+
+  const errors = seen.filter((e) => e.type === 'slime.channel.error')
+  assert.equal(errors.length, 2, `거부가 둘이 아니다: ${JSON.stringify(errors)}`)
+  // **도메인의 말이 그대로 온다.** 가드를 planner로 복제하지 않고도 이유가 화면에 닿는다
+  assert.equal(errors[0]?.data['message'], '역할이 충원되지 않았다')
+  assert.equal(errors[1]?.data['message'], '이 화면에 없는 행동이다')
+
+  // 상태는 그대로다
+  const after = (await app.inject({ method: 'GET', url: `/parties/${party.partyId}` })).json()
+  assert.equal(after.state, 'Recruiting')
+})
+
+/**
+ * 정책 게이트 — **고위험 화면이 확인을 요구한다.**
+ *
+ * **`SLIME_POLICY_PATH`가 있을 때만 돈다.** 표는 slime의 `:core:compilePolicy`가 낸다.
+ */
+const POLICY = process.env['SLIME_POLICY_PATH']
+
+test('정책 표가 있으면 고위험 화면이 확인을 요구한다', async (t) => {
+  if (CORE === undefined || CORE === '' || POLICY === undefined || POLICY === '') {
+    t.skip('SLIME_CORE_PATH 또는 SLIME_POLICY_PATH 없음')
+    return
+  }
+
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  // `Contracting → Executing`이 고위험이다 — `ui-intent.ts`의 `HIGH_RISK`에
+  // 있는 둘 중 하나이고(`contract.confirm`), 나머지 하나(`payment.confirm`)는
+  // 증적이 필요해 버튼이 되지 않는다
+  await pool.query('update party set state = $1 where id = $2', ['Contracting', party.partyId])
+
+  const summary = { channelId: party.channelId, partyId: party.partyId, title: null,
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+  const planned = await planForChannel(summary)
+  assert.ok(planned !== null)
+
+  const decision = (planned.plan as { policyDecision: { gateVersion: string; verdict: string } })
+    .policyDecision
+
+  // **판정을 낸 곳이 society가 아니라 게이트다.** 빈 표였을 때는 `society/none`이었다
+  assert.equal(decision.gateVersion, 'pol-hub-dev')
+  // 렌더러는 이 값만 본다 — `constraints.requiresConfirmation`은 여기까지 오지 않는다.
+  // **`allow`면 고위험 행동이 확인 없이 눌린다**
+  assert.equal(decision.verdict, 'requireConfirmation')
+})
+
+test('저위험만 있는 화면은 확인을 요구하지 않는다', async (t) => {
+  if (CORE === undefined || CORE === '' || POLICY === undefined || POLICY === '') {
+    t.skip('SLIME_CORE_PATH 또는 SLIME_POLICY_PATH 없음')
+    return
+  }
+
+  // `Draft`의 두 전이는 둘 다 저위험이다
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+
+  const summary = { channelId: party.channelId, partyId: party.partyId, title: null,
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+  const planned = await planForChannel(summary)
+  assert.ok(planned !== null)
+
+  const decision = (planned.plan as { policyDecision: { verdict: string } }).policyDecision
+  // **관문을 아무 데나 세우지 않는다** — 저위험까지 잠그면 확인이 의미를 잃는다
+  assert.equal(decision.verdict, 'allow')
+})
+
+test('조각에 사람이 읽을 제목과 내용이 실린다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: {
+        roles: [
+          { key: 'design', label: '도안' },
+          { key: 'build', label: '제작' },
+        ],
+      },
+    })
+  ).json() as { partyId: string; channelId: string }
+
+  const summary = { channelId: party.channelId, partyId: party.partyId, title: null,
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+  const planned = await planForChannel(summary)
+  assert.ok(planned !== null)
+  const components = (planned.plan as {
+    components: { componentId: string; text?: string[]; accessibility?: { name?: string } }[]
+  }).components
+
+  const group = components.find((c) => c.componentId === 'party.transition')
+  assert.ok(group !== undefined, '전이 묶음 조각이 없다')
+  // **`semanticRole`을 그대로 두면 화면에 `party.transition`이 제목으로 뜬다**
+  assert.equal(group.accessibility?.name, '다음 단계')
+  // **속이 빈 상자를 내지 않는다.** 버튼이 왜 막히는지를 이 줄이 말한다
+  assert.deepEqual(group.text, ['역할 2자리 중 2자리 비어 있음'])
+
+  // **이름을 못 내면 조각도 내지 않는다** — 제목 없는 빈 상자는 자리만 차지한다
+  assert.equal(components.find((c) => c.componentId === 'channel'), undefined)
+})
+
+test('방 이름이 있으면 채널 조각이 그 이름으로 나온다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const created = await app.inject({ method: 'POST', url: '/channels', payload: {} })
+  const channelId = created.json().id as string
+  const summary = { channelId, partyId: null, title: '도안 파티',
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+  const planned = await planForChannel(summary)
+  assert.ok(planned !== null)
+
+  const components = (planned.plan as {
+    components: { componentId: string; accessibility?: { name?: string } }[]
+  }).components
+  const channel = components.find((c) => c.componentId === 'channel')
+  assert.ok(channel !== undefined, '채널 조각이 없다')
+  // **메뉴가 쓰는 그 이름이다.** 같은 방이 두 이름으로 불리면 두 방으로 읽힌다
+  assert.equal(channel.accessibility?.name, '도안 파티')
+})
+
+test('워치 표면에서는 행동이 하나로 잘린다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  // `Draft`에서 갈 수 있는 곳은 `Recruiting`·`Cancelled` 둘이다
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  const summary = { channelId: party.channelId, partyId: party.partyId, title: null,
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+
+  const buttonsOn = async (device?: { deviceRef: string; surface: string }) => {
+    const planned = await planForChannel(summary, device)
+    assert.ok(planned !== null)
+    return (planned.plan as { components: { pattern: string }[] }).components.filter(
+      (c) => c.pattern === 'SemanticAction',
+    ).length
+  }
+
+  // 말하지 않으면 웹이다 — **종전에는 모든 연결이 이것이었다**
+  assert.equal(await buttonsOn(), 2)
+  assert.equal(await buttonsOn({ deviceRef: 'device:web.a', surface: 'web' }), 2)
+  // **워치는 1차 행동 하나만 받는다**(`VariantPlanner`). 기기를 말하지 않던 동안에는
+  // 이 자름이 한 번도 일어나지 않았다
+  assert.equal(await buttonsOn({ deviceRef: 'device:watch.a', surface: 'watch' }), 1)
+  // 글래스는 행동이 없다 — 손이 자유롭지 않은 표면이다
+  assert.equal(await buttonsOn({ deviceRef: 'device:glass.a', surface: 'glasses' }), 0)
+})
+
+test('모르는 표면이면 계획이 나가지 않는다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const created = await app.inject({ method: 'POST', url: '/channels', payload: {} })
+  const summary = { channelId: created.json().id as string, partyId: null, title: '방',
+    soleMemberName: null, agents: [] } as unknown as Parameters<typeof planForChannel>[0]
+
+  // **어휘 검사는 slime이 한다.** society가 목록을 복사해 두면 낱말이 늘 때 갈린다 —
+  // 여기서는 `core`가 던지고 계획이 `null`이 되는 것만 본다.
+  // **기본값으로 떨어뜨리면 «워치에 버튼이 셋 뜨고 화면은 멀쩡해 보인다»**
+  const planned = await planForChannel(summary, { deviceRef: 'device:x', surface: 'Web' })
+  assert.equal(planned, null)
+})
+
+test('같은 방을 보는 다른 사람의 버튼도 함께 갈린다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const bob = await makeActor(app, `watcher-${Date.now()}`)
+  const party = (
+    await app.inject({
+      method: 'POST',
+      url: '/parties',
+      payload: { roles: [{ key: 'design', label: '도안' }] },
+    })
+  ).json() as { partyId: string; channelId: string }
+  for (const who of [alice, bob]) {
+    await app.inject({
+      method: 'POST',
+      url: `/channels/${party.channelId}/members`,
+      headers: who.auth,
+      payload: {},
+    })
+  }
+
+  const open = async (who: Actor) => {
+    const socket = new WebSocket(`${origin}/channel`, ['bearer', who.token])
+    const seen: { type: string; data: Record<string, unknown> }[] = []
+    socket.addEventListener('message', (event: { data: unknown }) => {
+      const envelope = decodeEnvelope(String(event.data))
+      if (envelope !== null) {
+        seen.push({ type: envelope.type, data: (envelope.data ?? {}) as Record<string, unknown> })
+      }
+    })
+    await new Promise<void>((resolve) => socket.addEventListener('open', () => resolve()))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    socket.send(
+      encodeEnvelope({
+        id: `s-${who.token.slice(-6)}`,
+        type: 'slime.channel.select',
+        source: 'test',
+        data: { channelId: party.channelId },
+      }),
+    )
+    await waitFor(seen, 'slime.channel.messages')
+    return { socket, seen }
+  }
+
+  const actor = await open(alice)
+  const watcher = await open(bob)
+
+  const plan = actor.seen.find((e) => e.type === 'slime.ui-plan')?.data as {
+    components: { actionId?: string; accessibility?: { name?: string } }[]
+  }
+  const start = plan.components.find((c) => c.accessibility?.name === '모집 시작')?.actionId
+  assert.ok(start !== undefined)
+
+  watcher.seen.length = 0
+  actor.socket.send(
+    encodeEnvelope({ id: 'x1', type: 'slime.user.action', source: 'test', data: { actionId: start } }),
+  )
+  await waitFor(watcher.seen, 'slime.ui-plan')
+  actor.socket.close()
+  watcher.socket.close()
+
+  // **보고 있던 사람의 화면도 사실을 말해야 한다.** 시스템 메시지만 가고 버튼이
+  // 그대로면, 그 사람 화면에는 이미 지나간 «모집 시작»이 남아 있다 —
+  // 눌러 봐야 409로 알게 된다
+  const next = watcher.seen.find((e) => e.type === 'slime.ui-plan')?.data as {
+    components: { accessibility?: { name?: string } }[]
+  }
+  assert.ok(next !== undefined, '보던 사람에게 새 계획이 오지 않았다')
+  const names = next.components.map((c) => c.accessibility?.name)
+  assert.ok(!names.includes('모집 시작'), '보던 사람 화면에 지나간 버튼이 남았다')
+})

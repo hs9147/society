@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { pool, transaction } from './db.js'
 import { DomainError } from './errors.js'
-import { appendSystemMessage, joinChannel, openChannel } from './messaging.js'
+import { appendSystemMessage, joinChannel, type Message, openChannel } from './messaging.js'
 import { enqueue } from './outbox.js'
 import { evaluateTransition } from './policy-gate.js'
 import { pid } from './pseudonym.js'
@@ -219,6 +219,37 @@ export const fillRole = async (
  * 계약 등록을 요구해야 하는지는 정해지지 않았고, 여기서 바꾸면 코드가 그것을
  * 먼저 주장하는 셈이다.
  */
+/**
+ * 파티 이름을 정한다 — 주관자 확정(2026-08-24).
+ *
+ * *"Guild에서 파티명을 정함"*의 **Guild는 화면이지 참가자가 아니다**
+ * (*"길드는 앱 및 기능 이름이지 참가자가 아니다. **파티도 사용자들의 집합이다**"*).
+ * 그래서 **정하는 것은 그 집합의 사용자**이고, society는 길드를 참조하지 않는다.
+ *
+ * **역할 보유자만 정한다.** `confirm`·`transition`이 쓰는 것과 같은 판정이다 —
+ * 이름은 그 방에 있는 사람들이 서로를 부르는 말이므로, **밖에서 붙일 것이 아니다.**
+ *
+ * **지우는 경로는 두지 않는다.** 비우면 이름이 사라지는 것이 아니라
+ * **한 사람일 때만 닉네임으로 돌아가고 여럿이면 이름 없는 방이 된다** — 그 상태를
+ * 사용자가 의도할 이유가 없고, 필요해지면 그때 연다.
+ */
+export const setPartyTitle = async (
+  partyId: string,
+  title: string,
+  participantRef: string,
+): Promise<void> =>
+  transaction(async (client) => {
+    await loadParty(client, partyId)
+
+    const { rowCount } = await client.query(
+      'select 1 from party_role where party_id = $1 and filled_by = $2',
+      [partyId, participantRef],
+    )
+    if (rowCount === 0) throw new DomainError('역할 보유자가 아니다', 403)
+
+    await client.query('update party set title = $1 where id = $2', [title, partyId])
+  })
+
 export const confirm = async (
   partyId: string,
   participantRef: string,
@@ -427,7 +458,7 @@ const applyTransition = async (
   to: PartyState,
   actorRef: string,
   evidence?: Evidence,
-): Promise<{ from: PartyState; to: PartyState }> => {
+): Promise<{ from: PartyState; to: PartyState; message: Message }> => {
   {
     const party = await loadParty(client, partyId)
     const from = party.state
@@ -437,7 +468,7 @@ const applyTransition = async (
     }
     await assertGuard(client, partyId, from, to, evidence)
 
-    const messageId = await appendSystemMessage(
+    const message = await appendSystemMessage(
       client,
       party.channelId,
       'transition',
@@ -454,7 +485,7 @@ const applyTransition = async (
         to,
         evidence?.ref ?? null,
         evidence?.hash ?? null,
-        messageId,
+        message.id,
         actorRef,
       ],
     )
@@ -479,7 +510,9 @@ const applyTransition = async (
       await enqueueEvaluationSummary(client, partyId, party.channelId)
     }
 
-    return { from, to }
+    // **넣은 줄을 함께 돌려준다.** Hub가 이 메시지를 화면에 밀어야 하는데,
+    // 자리를 안 알려 주면 **방 전체를 읽어 끝줄을 집는 수밖에 없다**
+    return { from, to, message }
   }
 }
 
@@ -488,7 +521,7 @@ export const transition = async (
   to: PartyState,
   actorRef: string,
   evidence?: Evidence,
-): Promise<{ from: PartyState; to: PartyState }> => {
+): Promise<{ from: PartyState; to: PartyState; message: Message }> => {
   await runGate(partyId, to)
   return transaction((client) => applyTransition(client, partyId, to, actorRef, evidence))
 }

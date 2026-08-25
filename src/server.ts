@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import Fastify, { type FastifyInstance } from 'fastify'
+import websocket from '@fastify/websocket'
 import { config } from './config.js'
 import { ping } from './db.js'
 import { getParticipant, listAgents, listPrices, register, registerPrice } from './directory.js'
@@ -26,12 +27,14 @@ import {
   fillRole,
   getParty,
   listTransitions,
+  setPartyTitle,
   transition,
 } from './party.js'
 import { routeKey } from './audience.js'
 import { choFam } from './display.js'
 import { accrue, consume, creditsFor, creditsOf, erase, grant, refund } from './ledger.js'
 import { listDecisions } from './policy-gate.js'
+import { attachHub } from './hub.js'
 import { hire, listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
@@ -94,6 +97,23 @@ export const registeredRoutes = new Set<string>()
 
 export const buildServer = (): FastifyInstance => {
   const app = Fastify()
+
+  // Hub — 디바이스가 붙는 자리 (`ADR-1` 안 A). **플러그인이 먼저 실려야 `websocket: true`가
+  // 라우트 옵션으로 인식된다.** 캡슐로 감싸는 것이 순서를 보장하는 fastify의 방식이다
+  app.register(websocket, {
+    options: {
+      /**
+       * **`bearer`만 고른다.** `ws`는 이 콜백이 없으면 **클라이언트가 보낸 첫째를
+       * 그대로 고르고**, 그 값을 `Sec-WebSocket-Protocol` 응답 헤더에 실어 돌려준다.
+       *
+       * 지금은 `['bearer', <token>]` 순서라 우연히 `bearer`가 골라지지만,
+       * **순서가 뒤집히는 순간 토큰이 응답 헤더로 되돌아온다** — 그리고 그것은
+       * 프록시·접근 로그에 남는다. 질의 문자열을 거부한 이유와 같은 자리다.
+       */
+      handleProtocols: (protocols: Set<string>) => (protocols.has('bearer') ? 'bearer' : false),
+    },
+  })
+  app.register(async (instance) => attachHub(instance))
 
   app.addHook('onRoute', (route) => {
     const methods = Array.isArray(route.method) ? route.method : [route.method]
@@ -204,6 +224,16 @@ export const buildServer = (): FastifyInstance => {
   // 채널 내 참여자별 명시적 확인 (D-9). 외부 전자서명 연동은 비추진이다.
   // contractId를 주면 그 계약에 대한 확인이다 — 없으면 파티 단위 확인이고,
   // 그것이 Contracting → Executing 게이트가 보는 것이다 (9차 답변 Q9-3 ⓐ)
+  // 파티 이름 — **정하는 것은 그 파티의 사용자다**(주관자 확정). 길드는 그 화면의
+  // 이름이지 참가자가 아니므로, society는 길드를 참조하지 않는다
+  app.put('/parties/:partyId/title', async (request, reply) => {
+    const { partyId } = request.params as { partyId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['title'])) throw new DomainError('title이 없다', 400)
+    await setPartyTitle(partyId, body['title'], await actorOf(request))
+    return reply.code(204).send()
+  })
+
   app.post('/parties/:partyId/confirmations', async (request, reply) => {
     const { partyId } = request.params as { partyId: string }
     const body = (request.body ?? {}) as Record<string, unknown>
@@ -218,9 +248,16 @@ export const buildServer = (): FastifyInstance => {
     if (!isNonEmptyString(body['to'])) throw new DomainError('to가 없다', 400)
 
     const evidence = readRefPair(body['evidence'], 'evidence') as Evidence | undefined
-    return reply.send(
-      await transition(partyId, body['to'] as PartyState, await actorOf(request), evidence),
+    // **골라서 보낸다.** `transition()`이 시스템 메시지 줄까지 돌려주는데
+    // 그것은 Hub가 쓰는 값이지 이 응답의 것이 아니다 — 통째로 보내면
+    // **내부 표현이 늘어날 때마다 전선이 조용히 늘어난다**(`audience.ts`)
+    const { from, to } = await transition(
+      partyId,
+      body['to'] as PartyState,
+      await actorOf(request),
+      evidence,
     )
+    return reply.send({ from, to })
   })
 
   app.get('/parties/:partyId/transitions', async (request, reply) => {
