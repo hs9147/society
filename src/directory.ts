@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import type { PoolClient } from 'pg'
 import { config } from './config.js'
 import { pool, transaction } from './db.js'
 import { DomainError } from './errors.js'
+import { joinChannel, openChannel } from './messaging.js'
 import { createSoloParty } from './party.js'
 
 /**
@@ -111,10 +113,42 @@ export const register = async (input: RegisterInput): Promise<Participant> => {
     if (!row) throw new DomainError('등록에 실패했다', 500)
 
     // 사람에게만 선다 — 에이전트는 역할을 채우지 않고 잔고도 갖지 않는다
-    if (row.kind === 'person') await createSoloParty(client, row.id)
+    if (row.kind === 'person') {
+      await createSoloParty(client, row.id)
+      await openDefaultChannels(client, row.id)
+    }
 
     return toParticipant(row)
   })
+}
+
+/**
+ * 그 사람의 **기본 채널** — 등재된 에이전트마다 `C3` 하나.
+ *
+ * **파티가 선택되지 않은 상태가 이 자리다**(주관자 확정). 메뉴는 «내가 속한 채널»이고
+ * (`listMyChannels`), 파티에 들기 전에도 사람은 어딘가에 있어야 한다 — 종전에는
+ * 솔로 파티 `C1` 하나뿐이라 **파티를 고르지 않으면 갈 곳이 없었다.**
+ *
+ * **목록을 박아 두지 않는다.** «에이전트마다 하나»가 규칙이고, 넷이라는 수는 지금
+ * Directory에 넷이 등재돼 있다는 사실일 뿐이다. 표를 들면 에이전트가 늘 때 두 곳이
+ * 갈린다 — `AGENT_ENDPOINTS`가 이미 그 목록의 자리다.
+ *
+ * **이름은 저절로 붙는다.** `labelOf`가 *«에이전트가 하나면 그 이름»*을 이미 갖고
+ * 있어(`planner.ts`) 여기서 라벨을 짓지 않는다 — 표면이 사용자 언어를 만들지
+ * 않는다는 `V-4`가 여기서도 그대로다.
+ *
+ * **이미 등록된 사람에게는 소급되지 않는다.** 등록 시점에 없던 에이전트도 마찬가지다 —
+ * 채우는 절차는 배포 문서에 있다(멱등한 SQL 한 조각이다).
+ */
+const openDefaultChannels = async (client: PoolClient, personId: string): Promise<void> => {
+  const { rows } = await client.query<{ id: string }>(
+    "select id from participant where kind = 'agent' order by ans_name",
+  )
+  for (const agent of rows) {
+    const channelId = await openChannel('C3', client)
+    await joinChannel(channelId, 'person', personId, client)
+    await joinChannel(channelId, 'agent', agent.id, client)
+  }
 }
 
 export const getParticipant = async (id: string): Promise<Participant> => {
