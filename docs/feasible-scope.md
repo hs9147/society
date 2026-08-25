@@ -80,7 +80,20 @@ AGENT_ENDPOINTS  고정 목록 JSON — 없으면 directory 테스트 1건이 �
 | ~~**S-5**~~ | ~~M1 배포~~ | **막는 것이 없다 — 2026-08-18에 다 닫혔다.** 아래 참조 | — |
 | **S-9** | C4 모집 흐름 · C2 파티 간 채널 | **Directory ↔ a_guild 프로필 경계** 미확정 | a_guild · society |
 | **S-10** | Contract Registry · Reputation | **`D-8` 집계식 — M3 전으로 연기.** 미확정이 아니라 **연기다**([아키텍처 §159](society-architecture.md)) — 공개 범위는 확정됐고 집계식만 남았다 | 주관자 |
-| **S-11** | F5b 환류 수신 · A2A 인바운드 | **terra T-M3 선행** — terra는 T-4까지 와 있다 | terra |
+| **S-11** | F5b 환류 수신 · A2A 인바운드 | **terra T-M3 선행** — ~~terra는 T-4까지 와 있다~~ **T-6까지 왔다**(`src/core/finding/` 존재). 남은 것은 **T-7**이고, ⚠️ **그 T-7의 착수 조건에 «society M4»가 적혀 있다** — 아래 | terra |
+
+> ⚠️ **`S-11` ↔ terra `T-7`은 서로를 기다리고 있다** (2026-08-25 실측).
+>
+> | | 착수 조건에 적힌 것 |
+> |---|---|
+> | society `S-11`(=`M4`) | *"S-2, S-4, **terra T-M3**"* |
+> | terra `T-7` | *"T-6, **society M4**"* |
+>
+> **양쪽 다 계약은 이미 확정해 두었다** — 응답 형태 `{ posted, channelPid, reason }`, `reason` 열거 4종, `channelPid` HMAC 규약까지 `work-order.md` §S-11에 적혀 있다. **없는 것은 합의가 아니라 첫 걸음이다.**
+>
+> terra 쪽 `feasible-scope.md`가 같은 형태의 사고를 이미 기록해 두었다 — *"둘 다 상대를 기다린다고 적혀 있었고, **실제로는 둘 다 서 있었다. 서로가 서로의 근거였다**"*(mentor Agent Card 건). **여기서 그것이 반복되고 있다.**
+>
+> **terra 쪽 완료 기준은 society를 요구하지 않는다** — terra `work-order.md`가 *"**게시 자체는 완료 기준이 아니다** — 게시는 society의 결정이므로 terra 작업의 완료가 남의 판단에 걸리면 안 된다"*고 적었다. 즉 **terra는 리포트 산출까지 혼자 갈 수 있고**, society가 기다릴 것은 그 뒤의 왕복뿐이다.
 
 ### `S-5`의 2단 연쇄는 풀렸다 (2026-08-18) — **이 줄이 낡아서 다른 저장소를 세워 뒀다**
 
