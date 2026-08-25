@@ -52,9 +52,14 @@ AGENT_ENDPOINTS  고정 목록 JSON — 없으면 directory 테스트 1건이 �
 
 | | 상태 |
 |---|---|
-| **Hub** (`ADR-1` 안 A) — `core`를 안고 Envelope 채널을 연다 | ❌ **코드가 없다.** `server.ts`에 `/channels` **REST만** 있다. **총괄 우선순위 ②** |
+| ~~**Hub** (`ADR-1` 안 A)~~ | ✅ **섰다 (2026-08-24~25).** `hub.ts`가 `/channel` WebSocket과 CloudEvents 봉투를, `planner.ts`가 `SLIME_CORE_PATH`로 `core`를 부른다. 인증·영속화·계획·행동·기기·정책 게이트까지 — [`hub.md`](hub.md) |
 | **C2·C4 채널 개설** (`S-9`) | ❌ `messaging.ts:8`이 넷을 선언하는데 `openChannel(` 호출은 **셋 다 `'C1'`** |
 | **`society.recruitment` 발신** | ❌ `outbox.ts:16` 화이트리스트에 **있고 발신처가 0건**. `bin/rehearsal.ts:282`가 이미 적고 있다 |
+
+> ⚠️ **Hub 줄은 이 문서가 «코드가 없다»로 두 판을 서 있었다** — 구현이 끝난 커밋이 이 문서를
+> 고친 커밋보다 뒤에 왔기 때문이다. §16이 스스로 적어 둔 *"**차단만 낡는 것이 아니라 완료도
+> 낡는다**"*가 이 줄에서 그대로 일어났고, **총괄 미구현 목록이 이 줄을 근거로 삼고 있었다.**
+> `src/hub.ts`의 파일 주석도 같은 자리에서 낡아 함께 고쳤다.
 
 **선행 조건은 이미 갖춰졌다** — S-6 Directory와 S-8 Policy Gate가 완료돼 있고(`a416d46`), Agent Card 규격은 2026-08-06에 확정됐다.
 
