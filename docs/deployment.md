@@ -64,6 +64,61 @@ services:
       GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcp.json
 ```
 
+## 2.5 slime 산출물 둘 — **없으면 화면이 조용히 빈다**
+
+Hub는 계획을 스스로 짓지 않는다. slime `core`를 불러 짓고, 규칙 표도 slime이 낸
+것을 읽는다(`docs/hub.md` §5.2·§8) — **정본은 slime에 남고 여기서는 산출물만 읽는다.**
+사본을 지니면 정책이 두 곳에서 갈린다.
+
+**둘 다 없어도 기동은 성공하고 §5의 검증 셋이 전부 통과한다.** 그것이 이 절이
+생긴 이유다 — 2026-08-25 배포가 정확히 그 상태로 서 있었고, 채널이 열리고 메시지가
+오갔으므로 아무도 몰랐다.
+
+| 빠지면 | 무엇이 되나 |
+|---|---|
+| `SLIME_CORE_PATH` | **`slime.ui-plan`이 아예 안 나간다.** 메뉴와 메시지는 오는데 **무대가 빈다** |
+| `SLIME_POLICY_PATH` | 계획은 나오는데 **`verdict`가 늘 `allow`다.** 렌더러는 `policyDecision.verdict`만 보므로 **고위험 행동이 확인 없이 눌린다** — `constraints.requiresConfirmation`은 거기까지 가지 않는다 |
+
+### 만든다
+
+slime 저장소가 필요하다. 이 저장소에는 산출물이 없다.
+
+```bash
+cd <slime>
+./gradlew :core:jsNodeProductionLibraryDistribution   # core/build/dist/js/productionLibrary/
+JAVA_HOME=<JDK 21> ./gradlew :core:compilePolicy      # core/build/policy/policy.compiled.json
+```
+
+> **`compilePolicy`는 `JAVA_HOME`을 21로 두고 돌린다.** 그 태스크가 Gradle 자신의
+> JVM으로 실행되는데 클래스는 `jvmToolchain(21)`로 컴파일된다 — 17로 돌리면
+> `UnsupportedClassVersionError`다. `-Porg.gradle.java.installations.paths`로는
+> 안 된다(툴체인은 컴파일에만 걸린다).
+
+### 싣는다
+
+**디렉터리째 건다.** `slime-core.js`가 형제 파일들(`kotlin-kotlin-stdlib.js` 등)을
+상대 경로로 부른다 — UMD 한 장만 걸면 로드가 실패하고, `planner.ts`가 던지지 않으므로
+**계획이 없는 것과 구별되지 않는다.**
+
+ADC와 같은 자리에 둔다(`docker-compose.override.yml`, 커밋하지 않는다).
+
+```yaml
+# docker-compose.override.yml — ADC 마운트와 같은 파일에 이어 쓴다
+services:
+  api:
+    volumes:
+      - <slime>/core/build/dist/js/productionLibrary:/srv/slime-core:ro
+      - <slime>/core/build/policy:/srv/slime-policy:ro
+```
+
+`.env`에는 **컨테이너 안의 경로**를 적는다.
+
+```bash
+SLIME_CORE_PATH=/srv/slime-core/slime-core.js
+SLIME_POLICY_PATH=/srv/slime-policy/policy.compiled.json
+```
+
+
 ## 3. `.env`
 
 `.env.example`을 복사해 채운다. **compose가 읽는 파일이다.**
@@ -182,6 +237,44 @@ docker compose exec db psql -U society -d society -c \
 ```
 
 **참여자 수와 솔로 파티 수가 같아야 한다.** 사람에게는 등록과 동시에 자기 파티가 서고(`G-7`), 에이전트에는 서지 않는다.
+
+### ④ Hub가 계획을 보내고, 정책 표가 실제로 판정한다
+
+**①~③은 이 셋이 다 빠져도 통과한다.** 마이그레이션·`/health`·참여자 등록 어디에도
+Hub가 없다 — 2026-08-25에 그래서 못 잡았다. 사용자가 실제로 보는 것은 여기부터다.
+
+`sub`가 Directory에 연결된 토큰이 필요하다(③에서 만든 참여자에 `POST /identities`로 잇는다).
+
+```bash
+TOKEN=<그 토큰>
+
+docker compose exec -T -e TK="$TOKEN" api node -e '
+const ws = new WebSocket("ws://127.0.0.1:3000/channel", ["bearer", process.env.TK]);
+ws.addEventListener("message", (e) => {
+  const env = JSON.parse(e.data);
+  if (env.type === "slime.channel.list")
+    ws.send(JSON.stringify({ specversion: "1.0", id: "v", type: "slime.channel.select",
+      source: "verify", data: { channelId: env.data.channels[0].channelId,
+        deviceRef: "device:web.a", surface: "web" } }));
+  if (env.type === "slime.ui-plan") {
+    console.log(JSON.stringify(env.data.policyDecision));
+    process.exit(0);
+  }
+});
+setTimeout(() => { console.log("계획이 오지 않았다"); process.exit(1); }, 15000);
+'
+```
+
+**둘 다 봐야 한다** — 계획이 온 것만으로는 절반이다.
+
+| 보는 것 | 통과 | 아니면 |
+|---|---|---|
+| `slime.ui-plan`이 온다 | 왔다 | `SLIME_CORE_PATH`가 비었거나 마운트가 안 걸렸다 (§2.5) |
+| `gateVersion` | `pol-hub-dev` 같은 **실제 표 이름** | `society/none`이면 `SLIME_POLICY_PATH`가 비었다 |
+
+> **첫 계획은 느리다.** `core`가 156KB UMD라 콜드 로드가 붙는다 — 짧은 시한을
+> 걸면 있는 것을 없다고 적는다.
+
 
 ## 6. 되돌리기
 

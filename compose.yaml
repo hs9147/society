@@ -1,6 +1,9 @@
 services:
   db:
     image: postgres:18
+    # 정책이 없으면 도커·호스트가 재시작할 때 이것만 죽은 채 남는다 —
+    # 2026-08-25에 실제로 그랬다. 같은 호스트의 mentor·ethos·afo는 돌아왔다.
+    restart: unless-stopped
     environment:
       POSTGRES_USER: society
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD가 필요하다}
@@ -24,6 +27,7 @@ services:
 
   api:
     build: .
+    restart: unless-stopped
     environment:
       DATABASE_URL: postgres://society:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD가 필요하다}@db:5432/society
       HOST: 0.0.0.0
@@ -46,6 +50,15 @@ services:
       LEDGER_INGEST_TOKEN: ${LEDGER_INGEST_TOKEN:-}
       OPERATOR_SUBJECTS: ${OPERATOR_SUBJECTS:-}
       JOB_POLL_INTERVAL_MS: ${JOB_POLL_INTERVAL_MS:-1000}
+      # slime 산출물 — Hub가 계획을 낸다 (docs/hub.md §5.2·§8).
+      #
+      # **여기 이름이 없으면 .env에 채워도 컨테이너까지 가지 않는다.** 종전이
+      # 그랬고, 그 결과 Hub가 slime.ui-plan을 한 번도 보내지 않은 채로 배포가
+      # 섰다 — 채널은 열리고 메시지도 오므로 §5의 검증 셋이 전부 통과한다.
+      #
+      # 산출물 자체는 이 저장소에 없다. 만드는 법과 마운트는 배포 문서 §2.5.
+      SLIME_CORE_PATH: ${SLIME_CORE_PATH:-}
+      SLIME_POLICY_PATH: ${SLIME_POLICY_PATH:-}
     depends_on:
       db:
         condition: service_healthy
