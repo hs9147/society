@@ -420,11 +420,12 @@ export const attachHub = (app: FastifyInstance): void => {
                 return
               }
 
+              let moved
               try {
                 // **허용 판정을 여기서 다시 하지 않는다.** `transition()`이 이미
                 // `runGate` → `ALLOWED_TRANSITIONS` → `assertGuard` 셋을 지난다 —
                 // Hub에서 한 번 더 판정하면 **규칙이 두 곳에서 갈린다**(`§52`의 모양)
-                await transition(partyId, to, participantId)
+                moved = await transition(partyId, to, participantId)
               } catch (error) {
                 // **도메인의 말을 그대로 낸다.** *"역할이 충원되지 않았다"* 같은 사유가
                 // 이미 사람이 읽을 한글이고, 렌더러가 그것을 그린다.
@@ -441,17 +442,15 @@ export const attachHub = (app: FastifyInstance): void => {
               // 전이는 시스템 메시지를 남긴다. **DB에만 남기면 화면은 모른다** —
               // 같은 방을 보고 있는 사람들에게 그것을 민다.
               //
-              // **방 전체를 읽어 끝줄을 집는다.** `transition()`이 남긴 메시지의 자리를
-              // 돌려주지 않기 때문이다. 전이는 드물고 한 방의 메시지 수만큼이라 지금은
-              // 견디지만, **방이 길어지면 이 자리가 먼저 아프다**
-              const appended = await listMessages(channelId, 0)
-              const latest = appended[appended.length - 1]
-              if (latest !== undefined) {
+              // **넣은 쪽이 자리를 알려 준다.** 종전에는 `transition()`이 그것을
+              // 돌려주지 않아 **방 전체를 읽어 끝줄을 집었다** — 넣은 쪽이 이미
+              // 아는 것을 버리고 다시 찾은 셈이고, 방이 길어지면 먼저 아픈 자리였다
+              {
                 const envelopeOut: Envelope = {
                   id: nextId('sys'),
                   type: 'slime.channel.message',
                   source: 'hub.society',
-                  data: { channelId, message: wireMessage(latest) },
+                  data: { channelId, message: wireMessage(moved.message) },
                 }
                 push(envelopeOut)
                 broadcast(channelId, envelopeOut, connection)

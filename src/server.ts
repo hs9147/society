@@ -248,9 +248,16 @@ export const buildServer = (): FastifyInstance => {
     if (!isNonEmptyString(body['to'])) throw new DomainError('to가 없다', 400)
 
     const evidence = readRefPair(body['evidence'], 'evidence') as Evidence | undefined
-    return reply.send(
-      await transition(partyId, body['to'] as PartyState, await actorOf(request), evidence),
+    // **골라서 보낸다.** `transition()`이 시스템 메시지 줄까지 돌려주는데
+    // 그것은 Hub가 쓰는 값이지 이 응답의 것이 아니다 — 통째로 보내면
+    // **내부 표현이 늘어날 때마다 전선이 조용히 늘어난다**(`audience.ts`)
+    const { from, to } = await transition(
+      partyId,
+      body['to'] as PartyState,
+      await actorOf(request),
+      evidence,
     )
+    return reply.send({ from, to })
   })
 
   app.get('/parties/:partyId/transitions', async (request, reply) => {

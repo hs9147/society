@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { pool, transaction } from './db.js'
 import { DomainError } from './errors.js'
-import { appendSystemMessage, joinChannel, openChannel } from './messaging.js'
+import { appendSystemMessage, joinChannel, type Message, openChannel } from './messaging.js'
 import { enqueue } from './outbox.js'
 import { evaluateTransition } from './policy-gate.js'
 import { pid } from './pseudonym.js'
@@ -458,7 +458,7 @@ const applyTransition = async (
   to: PartyState,
   actorRef: string,
   evidence?: Evidence,
-): Promise<{ from: PartyState; to: PartyState }> => {
+): Promise<{ from: PartyState; to: PartyState; message: Message }> => {
   {
     const party = await loadParty(client, partyId)
     const from = party.state
@@ -468,7 +468,7 @@ const applyTransition = async (
     }
     await assertGuard(client, partyId, from, to, evidence)
 
-    const messageId = await appendSystemMessage(
+    const message = await appendSystemMessage(
       client,
       party.channelId,
       'transition',
@@ -485,7 +485,7 @@ const applyTransition = async (
         to,
         evidence?.ref ?? null,
         evidence?.hash ?? null,
-        messageId,
+        message.id,
         actorRef,
       ],
     )
@@ -510,7 +510,9 @@ const applyTransition = async (
       await enqueueEvaluationSummary(client, partyId, party.channelId)
     }
 
-    return { from, to }
+    // **넣은 줄을 함께 돌려준다.** Hub가 이 메시지를 화면에 밀어야 하는데,
+    // 자리를 안 알려 주면 **방 전체를 읽어 끝줄을 집는 수밖에 없다**
+    return { from, to, message }
   }
 }
 
@@ -519,7 +521,7 @@ export const transition = async (
   to: PartyState,
   actorRef: string,
   evidence?: Evidence,
-): Promise<{ from: PartyState; to: PartyState }> => {
+): Promise<{ from: PartyState; to: PartyState; message: Message }> => {
   await runGate(partyId, to)
   return transaction((client) => applyTransition(client, partyId, to, actorRef, evidence))
 }

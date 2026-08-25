@@ -22,20 +22,39 @@ export type Message = {
   createdAt: Date
 }
 
-/** 시스템 메시지를 남기고 그 id를 돌려준다 — 전이는 이 id로 상호 참조한다 (아키텍처 §5) */
+/**
+ * 시스템 메시지를 남기고 **넣은 줄을 그대로 돌려준다** — 전이는 이 id로 상호
+ * 참조한다 (아키텍처 §5).
+ *
+ * **`seq`까지 돌려주는 이유** — Hub가 이 메시지를 화면에 밀어야 하는데, 종전에는
+ * 자리를 몰라 **방 전체를 읽어 끝줄을 집었다.** 넣은 쪽이 이미 아는 것을
+ * 버리고 다시 찾은 셈이다.
+ */
 export const appendSystemMessage = async (
   client: PoolClient,
   channelId: string,
   event: 'membership' | 'transition',
   body: string,
-): Promise<string> => {
+): Promise<Message> => {
   const id = randomUUID()
-  await client.query(
+  const { rows } = await client.query<{ seq: string; created_at: Date }>(
     `insert into message (id, channel_id, author_kind, body, system_event)
-     values ($1, $2, 'system', $3, $4)`,
+     values ($1, $2, 'system', $3, $4)
+     returning seq, created_at`,
     [id, channelId, body, event],
   )
-  return id
+  const row = rows[0]
+  if (row === undefined) throw new Error('시스템 메시지를 넣지 못했다')
+  return {
+    seq: Number(row.seq),
+    id,
+    authorKind: 'system',
+    authorRef: null,
+    body,
+    systemEvent: event,
+    file: null,
+    createdAt: row.created_at,
+  }
 }
 
 export const openChannel = async (
