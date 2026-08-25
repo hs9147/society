@@ -260,6 +260,60 @@ test('G-7 — 에이전트에게는 솔로 파티를 만들지 않는다', async
   assert.equal(rowCount, 0, '에이전트는 역할을 채우지 않고 잔고도 갖지 않는다')
 })
 
+test('기본 채널 — 등록하면 등재된 에이전트마다 C3가 하나씩 선다', async () => {
+  const before = (await app.inject({ method: 'GET', url: '/agents' })).json() as unknown[]
+
+  const created = (
+    await app.inject({
+      method: 'POST',
+      url: '/participants',
+      headers: operatorAuth(),
+      payload: { kind: 'person', displayName: '기본채널' },
+    })
+  ).json() as { id: string }
+
+  const { rows } = await pool.query<{ kind: string; agent_ref: string }>(
+    `select c.kind, a.member_ref as agent_ref
+       from channel c
+       join channel_member me on me.channel_id = c.id and me.member_ref = $1
+       join channel_member a on a.channel_id = c.id and a.member_kind = 'agent'
+      where c.kind = 'C3'`,
+    [created.id],
+  )
+
+  // **수를 박지 않는다** — 규칙은 «에이전트마다 하나»이고, 몇이냐는 그때
+  // Directory에 몇이 등재돼 있느냐일 뿐이다.
+  assert.equal(rows.length, before.length, '등재된 에이전트 수와 같아야 한다')
+
+  // 한 방에 에이전트가 둘이면 `labelOf`가 이름을 못 낸다 — 메뉴에서 사라진다
+  const refs = rows.map((row) => row.agent_ref)
+  assert.equal(new Set(refs).size, refs.length, '에이전트가 겹치는 방이 있다')
+})
+
+test('기본 채널 — 에이전트에게는 서지 않는다', async () => {
+  const created = (
+    await app.inject({
+      method: 'POST',
+      url: '/participants',
+      headers: operatorAuth(),
+      payload: {
+        kind: 'agent',
+        displayName: '기본채널없음',
+        ansName: 'nodefault.chofam.ans',
+        trustTier: 'community',
+      },
+    })
+  ).json() as { id: string }
+
+  const { rowCount } = await pool.query(
+    `select 1 from channel c
+       join channel_member m on m.channel_id = c.id and m.member_ref = $1
+      where c.kind = 'C3'`,
+    [created.id],
+  )
+  assert.equal(rowCount, 0, '에이전트끼리 방을 열지 않는다')
+})
+
 test('G-7 — 파티 없는 참여자를 만들 경로가 남아 있지 않다', async () => {
   const { rows } = await pool.query<{ id: string }>(
     `select p.id from participant p
