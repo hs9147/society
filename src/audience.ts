@@ -74,6 +74,12 @@ export const AUDIENCE: Record<string, Audience> = {
   'GET /consults/:consultId/exchanges': 'operation',
   'GET /parties/:partyId/gate-decisions': 'operation',
   'POST /participants': 'operation',
+  /**
+   * **사용자 대면이다.** 등록 화면이 부르고 그 응답의 `displayName`이 사람이
+   * 넣은 말이다 — 운영자가 남을 명부에 넣는 `POST /participants`와 부르는
+   * 쪽이 다르다. 가르는 기준은 *"누가 읽는가"*다.
+   */
+  'POST /participants/self': 'user',
   'POST /identities': 'operation',
   'GET /health': 'operation',
   /** 폐기 전제의 개발용 뷰다. 출시 표면은 slime이다(I-1) */

@@ -290,6 +290,62 @@ test('기본 채널 — 등록하면 등재된 에이전트마다 C3가 하나�
   assert.equal(new Set(refs).size, refs.length, '에이전트가 겹치는 방이 있다')
 })
 
+test('자기 등록 — 처음이면 참여자와 기본 채널이 함께 선다', async () => {
+  const agents = (await app.inject({ method: 'GET', url: '/agents' })).json() as unknown[]
+  // **`makeActor`를 쓰지 않는다.** 그쪽은 참여자를 먼저 만들어 이어 두는데,
+  // 여기서 재려는 것은 **이어진 적 없는 신원**이 스스로 서는가다.
+  const token = mintToken('self-signup-1')
+
+  const created = await app.inject({
+    method: 'POST',
+    url: '/participants/self',
+    headers: { authorization: `Bearer ${token}` },
+    payload: { displayName: '스스로' },
+  })
+  assert.equal(created.statusCode, 201)
+  const participant = created.json() as { id: string; displayName: string }
+  assert.equal(participant.displayName, '스스로')
+
+  // 솔로 파티(`G-7`)와 기본 채널이 **함께** 선다 — 여기서 따로 만들지 않는다.
+  const { rowCount: solo } = await pool.query(
+    "select 1 from party_role where filled_by = $1 and role_key = 'solo'",
+    [participant.id],
+  )
+  assert.equal(solo, 1, '솔로 파티가 서지 않았다')
+
+  const { rows } = await pool.query<{ n: string }>(
+    `select count(*) as n from channel c
+       join channel_member m on m.channel_id = c.id and m.member_ref = $1
+      where c.kind = 'C3'`,
+    [participant.id],
+  )
+  assert.equal(Number(rows[0]?.n), agents.length, '기본 채널 수가 에이전트 수와 다르다')
+})
+
+test('자기 등록 — 두 번 불러도 참여자가 늘지 않는다', async () => {
+  const token = mintToken('self-signup-2')
+  const call = (): Promise<{ statusCode: number; json: () => unknown }> =>
+    app.inject({
+      method: 'POST',
+      url: '/participants/self',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { displayName: '두번' },
+    }) as unknown as Promise<{ statusCode: number; json: () => unknown }>
+
+  const first = await call()
+  const second = await call()
+
+  assert.equal(first.statusCode, 201)
+  // **이미 있으면 만들지 않고 돌려준다** — 로그인할 때마다 불러도 안전해야 한다.
+  assert.equal(second.statusCode, 200)
+  assert.equal((first.json() as { id: string }).id, (second.json() as { id: string }).id)
+})
+
+test('자기 등록 — 토큰이 없으면 서지 않는다', async () => {
+  const response = await app.inject({ method: 'POST', url: '/participants/self', payload: {} })
+  assert.equal(response.statusCode, 401)
+})
+
 test('기본 채널 — 에이전트에게는 서지 않는다', async () => {
   const created = (
     await app.inject({

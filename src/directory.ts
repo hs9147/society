@@ -151,6 +151,28 @@ const openDefaultChannels = async (client: PoolClient, personId: string): Promis
   }
 }
 
+/**
+ * 그 신원에 이미 이어진 참여자. 없으면 `undefined`다.
+ *
+ * `resolveActor`와 다른 자리다 — 그쪽은 **없으면 던진다**(연결이 전제인
+ * 경로들이 쓴다). 여기는 «있으면 그것, 없으면 만든다»를 판단하려는 쪽이
+ * 부르므로 없음이 오류가 아니다.
+ */
+export const findByIdentity = async (identity: {
+  issuer: string
+  subject: string
+}): Promise<Participant | undefined> => {
+  const { rows } = await pool.query<ParticipantRow>(
+    `select p.id, p.kind, p.display_name, p.org_ref, p.profile_ref, p.ans_name, p.trust_tier
+       from identity i
+       join participant p on p.id = i.participant_id
+      where i.issuer = $1 and i.subject = $2`,
+    [identity.issuer, identity.subject],
+  )
+  const row = rows[0]
+  return row ? toParticipant(row) : undefined
+}
+
 export const getParticipant = async (id: string): Promise<Participant> => {
   const { rows } = await pool.query<ParticipantRow>(
     'select id, kind, display_name, org_ref, profile_ref, ans_name, trust_tier from participant where id = $1',

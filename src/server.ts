@@ -4,8 +4,15 @@ import Fastify, { type FastifyInstance } from 'fastify'
 import websocket from '@fastify/websocket'
 import { config } from './config.js'
 import { ping } from './db.js'
-import { getParticipant, listAgents, listPrices, register, registerPrice } from './directory.js'
-import { linkIdentity, requireOperator, resolveActor } from './auth.js'
+import {
+  findByIdentity,
+  getParticipant,
+  listAgents,
+  listPrices,
+  register,
+  registerPrice,
+} from './directory.js'
+import { linkIdentity, requireOperator, resolveActor, verifyToken } from './auth.js'
 import { DomainError } from './errors.js'
 import { continueConsult, listExchanges, startConsult } from './gateway.js'
 import {
@@ -294,6 +301,34 @@ export const buildServer = (): FastifyInstance => {
         ...(optional('trustTier') !== undefined && { trustTier: optional('trustTier') as string }),
       }),
     )
+  })
+
+  /**
+   * 자기 자신을 Directory에 세운다 — **등록이 곧 입장이다**(주관자 확정,
+   * `A-1` 개정). 종전에는 운영자가 손으로 잇기 전까지 로그인해도 갈 곳이
+   * 없었고, 그것이 등록 화면을 막다른 길로 만들었다.
+   *
+   * **아래 `POST /identities`가 운영자 전용인 것과 어긋나지 않는다.** 그쪽이
+   * 막는 위험은 *"누구나 **남의** 참여자에 자기 subject를 이어 그 사람으로
+   * 행세한다"*이고, 여기서 만드는 것은 **자기 참여자다** — 이을 상대를 고를 수
+   * 없으므로 그 위험이 성립하지 않는다.
+   *
+   * **멱등하다.** 이미 이어져 있으면 그것을 돌려준다 — 로그인할 때마다 불러도
+   * 참여자가 늘지 않고, 클라이언트가 «처음인가»를 판단하지 않아도 된다.
+   *
+   * **기본 채널은 `register()`가 함께 연다** — 등재된 에이전트마다 `C3` 하나와
+   * 솔로 파티 `C1`(`G-7`). 여기서 따로 만들지 않는다.
+   */
+  app.post('/participants/self', async (request, reply) => {
+    const identity = await verifyToken(tokenOf(request))
+    const existing = await findByIdentity(identity)
+    if (existing) return reply.code(200).send(existing)
+
+    const body = (request.body ?? {}) as Record<string, unknown>
+    const displayName = isNonEmptyString(body['displayName']) ? body['displayName'] : '이름 없음'
+    const created = await register({ kind: 'person', displayName })
+    await linkIdentity(identity.issuer, identity.subject, created.id)
+    return reply.code(201).send(created)
   })
 
   // 발급자 신원을 Directory 참여자에 잇는다. **운영자 전용이다** —
