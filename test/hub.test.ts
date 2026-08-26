@@ -173,6 +173,40 @@ test('고르면 메뉴가 그 칸을 표시한다 — 첫 목록에는 선택이
   client.close()
 })
 
+test('렌더러가 보내는 채널 밖 봉투를 거부하지 않는다', async () => {
+  const channelId = await openChannelFor(alice)
+  const client = await connect(alice.token)
+  await client.next('slime.channel.list')
+  client.send(outgoing('slime.channel.select', { channelId }))
+  await client.next('slime.channel.messages')
+
+  // **렌더러가 실제로 보내는 것들이다**(slime `Main.kt`). 넷 다 `channelId`를
+  // 싣지 않는다 — 종전에는 전부 «channelId가 없다»로 되돌아왔고, 하트비트가
+  // 주기적이라 오류가 끝없이 쌓였다.
+  client.send(outgoing('slime.continuity.heartbeat', {}))
+  client.send(outgoing('slime.render.focus', { componentId: 'party.transition' }))
+  client.send(outgoing('slime.draft.checkpoint', { text: '초안' }))
+  client.send(outgoing('slime.user.override', { fixedLayout: true }))
+
+  // **오류와 정상 응답을 함께 기다려 먼저 오는 것을 본다.** 시간으로 재면
+  // «아직 안 온 것»과 «오지 않는 것»이 구별되지 않는다 — 봉투는 순서대로
+  // 오므로, 뒤에 보낸 것이 먼저 도착했다면 그 앞에 오류가 없었던 것이다.
+  client.send(outgoing('slime.channel.message', { channelId, body: '뒤에 온다' }))
+
+  const first = await Promise.race([
+    client.next('slime.channel.message').then((envelope) => ({ kind: 'message', envelope })),
+    client.next('slime.channel.error').then((envelope) => ({ kind: 'error', envelope })),
+  ])
+
+  assert.equal(
+    first.kind,
+    'message',
+    `거부가 먼저 왔다: ${JSON.stringify(dataOf(first.envelope))}`,
+  )
+  assert.equal((dataOf(first.envelope)['message'] as { body: string }).body, '뒤에 온다')
+  client.close()
+})
+
 // ── ③ 끊었다 붙어도 남아 있다 ─────────────────────────────────────────
 
 test('재접속하면 주고받은 것이 그대로 있다', async () => {
