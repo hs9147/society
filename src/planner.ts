@@ -269,15 +269,28 @@ const readAgentSurface = async (
                 ...(typeof surface.need.hint === 'string' ? { hint: surface.need.hint } : {}),
               }
             : undefined
-        // **자기 오리진은 들이지 않는다.** 경로만 받으므로 여기 올 수 없지만,
-        // 실수의 대가가 커서 한 겹 더 둔다 — 같은 오리진을 `allow-scripts`와 함께
-        // 들이면 프레임이 이 화면의 오리진으로 빠져나온다
+        // **프레임은 공개 주소여야 한다.** 읽기는 society가 서버에서 부르므로
+        // 내부 이름(`http://afo:8730`)이 맞지만, **프레임은 브라우저가 부른다** —
+        // 도커 내부 이름은 브라우저에게 존재하지 않는 주소이고, 그때 화면에는
+        // **빈 칸만 남는다.** 카드의 `url`이 바깥에서 부르는 주소를 이미 말한다.
+        //
+        // 공개 주소를 못 밝힌 카드는 들이지 않는다 — 내부 주소로 프레임을 열면
+        // 무엇이 잘못됐는지 화면 어디에도 나타나지 않는다.
+        // **자기 오리진은 절대 들이지 않는다.** 카드는 상대가 쓰는 것이라 이
+        // 주소가 정직하다고 전제하지 않는다 — 악의적 카드가 이 화면의 주소를
+        // 선언하면 `allow-same-origin` 프레임이 **부모의 오리진으로 빠져나온다.**
+        //
+        // 우리 주소를 모르면(설정이 없으면) 아무것도 들이지 않는다. 모르면 거부한다.
+        const mine = config.publicOrigin
         const embed =
-          card.embed !== null && new URL(origin).origin !== `http://${config.host}:${config.port}`
+          card.embed !== null &&
+          card.publicOrigin !== null &&
+          mine !== undefined &&
+          card.publicOrigin !== mine
             ? {
                 // **토큰을 조각으로 붙인다.** 조각은 서버로 전송되지 않아 접근
                 // 로그·리퍼러에 남지 않는다 — Hub가 질의 문자열을 거부한 것과 같은 판단
-                url: `${origin}${card.embed.path}${
+                url: `${card.publicOrigin}${card.embed.path}${
                   delegatedToken === undefined ? '' : `#token=${encodeURIComponent(delegatedToken)}`
                 }`,
                 ...(card.embed.height === undefined ? {} : { height: card.embed.height }),

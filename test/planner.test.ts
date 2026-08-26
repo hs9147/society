@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
 import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
+import { forgetCards } from '../src/gateway.js'
 import { decodeEnvelope, encodeEnvelope } from '../src/hub.js'
 import { migrate } from '../src/migrate.js'
 import { planForChannel } from '../src/planner.js'
@@ -622,4 +625,106 @@ test('같은 방을 보는 다른 사람의 버튼도 함께 갈린다', async (
   assert.ok(next !== undefined, '보던 사람에게 새 계획이 오지 않았다')
   const names = next.components.map((c) => c.accessibility?.name)
   assert.ok(!names.includes('모집 시작'), '보던 사람 화면에 지나간 버튼이 남았다')
+})
+
+/**
+ * 카드를 하나 세우고, 그 방의 계획이 낸 프레임 주소를 돌려준다.
+ *
+ * **카드 캐시를 매번 비운다** — 같은 엔드포인트로 다른 카드를 세우므로, 안 비우면
+ * 두 번째 시험이 첫 번째의 카드를 본다.
+ */
+const embedUrlOf = async (
+  options: { cardUrl?: string; ourOrigin?: string | undefined },
+): Promise<string | null> => {
+  const server = createServer((request, response) => {
+    const body =
+      request.url === '/surface'
+        ? { title: '표면', text: '글' }
+        : {
+            name: 'T',
+            version: '1',
+            ...(options.cardUrl === undefined ? {} : { url: options.cardUrl }),
+            capabilities: {
+              extensions: [
+                { uri: 'https://cho-fam.com/ans/v1', params: { name: 'embed.test.v1' } },
+                {
+                  uri: 'https://cho-fam.com/channel-surface/v1',
+                  params: { path: '/surface', auth: 'delegated', embed: { path: '/e' } },
+                },
+              ],
+            },
+          }
+    response.setHeader('content-type', 'application/json')
+    response.end(JSON.stringify(body))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+
+  const previousEndpoints = process.env['AGENT_ENDPOINTS']
+  const previousOrigin = process.env['PUBLIC_ORIGIN']
+  process.env['AGENT_ENDPOINTS'] = JSON.stringify({
+    'embed.test.v1': `http://127.0.0.1:${port}/a2a`,
+  })
+  if ('ourOrigin' in options && options.ourOrigin === undefined) {
+    delete process.env['PUBLIC_ORIGIN']
+  } else {
+    process.env['PUBLIC_ORIGIN'] = options.ourOrigin ?? 'https://society.cho-fam.com'
+  }
+  forgetCards()
+
+  try {
+    const planned = await planForChannel(
+      {
+        channelId: randomUUID(),
+        kind: 'C3',
+        partyId: null,
+        agents: [{ participantId: 'x', displayName: '시험', ansName: 'embed.test.v1' }],
+        title: null,
+        soleMemberName: null,
+      } as never,
+      undefined,
+      'TOK',
+    )
+    const components = (planned?.plan as { components?: { componentId?: string; embed?: { url?: string } }[] })
+      ?.components
+    return components?.find((c) => c.componentId === 'agent.read')?.embed?.url ?? null
+  } finally {
+    if (previousEndpoints === undefined) delete process.env['AGENT_ENDPOINTS']
+    else process.env['AGENT_ENDPOINTS'] = previousEndpoints
+    if (previousOrigin === undefined) delete process.env['PUBLIC_ORIGIN']
+    else process.env['PUBLIC_ORIGIN'] = previousOrigin
+    forgetCards()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+}
+
+/**
+ * **프레임 주소는 브라우저가 부르는 주소다.**
+ *
+ * 읽기는 society가 서버에서 부르므로 내부 이름(`http://afo:8730`)이 맞지만,
+ * 프레임은 브라우저가 부른다 — 도커 내부 이름을 넣으면 **화면에 빈 칸만 남고**
+ * 무엇이 잘못됐는지 어디에도 나타나지 않는다. 실제로 그렇게 났다.
+ */
+test('프레임은 카드가 밝힌 공개 주소를 쓴다 — 내부 주소가 아니다', async () => {
+  const url = await embedUrlOf({ cardUrl: 'https://afo.cho-fam.com/a2a' })
+  assert.ok(url?.startsWith('https://afo.cho-fam.com/'), `공개 주소여야 한다: ${url}`)
+  assert.ok(!url?.includes('127.0.0.1'), '내부 주소가 새면 안 된다')
+})
+
+/**
+ * **카드는 상대가 쓰는 것이다.** 그 값이 정직하다고 전제하지 않는다 — 악의적
+ * 카드가 이 화면의 주소를 선언하면 `allow-same-origin` 프레임이 부모의
+ * 오리진으로 빠져나온다.
+ */
+test('카드가 우리 주소를 가리키면 들이지 않는다', async () => {
+  assert.equal(await embedUrlOf({ cardUrl: 'https://society.cho-fam.com/a2a' }), null)
+})
+
+/** 우리 주소를 모르면 «이 카드가 우리를 가리키는가»를 가릴 수 없다. **모르면 거부한다.** */
+test('우리 주소가 설정되지 않으면 아무것도 들이지 않는다', async () => {
+  assert.equal(
+    await embedUrlOf({ cardUrl: 'https://afo.cho-fam.com/a2a', ourOrigin: undefined }),
+    null,
+  )
 })

@@ -459,6 +459,14 @@ type Card = {
    * 다른 호스트로 보내지 못하게 하는 그 규칙이 여기서도 값을 한다.
    */
   embed: { path: string; height?: number } | null
+  /**
+   * 카드가 밝힌 **공개 주소의 오리진**. 없으면 `null`.
+   *
+   * **`AGENT_ENDPOINTS`의 내부 주소와 다른 것이다.** 읽기는 society가 서버에서
+   * 부르므로 내부 이름(`http://afo:8730`)이 맞지만, **프레임은 브라우저가
+   * 부른다** — 도커 내부 이름은 브라우저에게 존재하지 않는 주소다.
+   */
+  publicOrigin: string | null
 }
 const cards = new Map<string, Card>()
 
@@ -476,10 +484,11 @@ export const readCard = async (endpoint: string): Promise<Card> => {
   const url = new URL('/.well-known/agent-card.json', endpoint).toString()
   const card = await fetch(url)
     .then(async (response) => {
-      if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: null }
+      if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: null, publicOrigin: null }
       const body = (await response.json()) as {
         name?: string
         version?: string
+        url?: string
         capabilities?: {
           extensions?: {
             uri?: string
@@ -506,6 +515,15 @@ export const readCard = async (endpoint: string): Promise<Card> => {
         // **모르는 값은 공개로 읽지 않는다.** `delegated`가 아닌 낱말이 오면
         // 그것은 이 판이 모르는 요구이고, 공개로 떨어뜨리면 **상대가 지키라고 한
         // 것을 무시하는 것**이 된다 — 부르지 않는 편이 맞다
+        // 카드의 `url`은 «바깥에서 이 에이전트를 부르는 주소»다. 그 오리진이 곧
+        // 브라우저가 볼 수 있는 자리다
+        publicOrigin: (() => {
+          try {
+            return typeof body.url === 'string' ? new URL(body.url).origin : null
+          } catch {
+            return null
+          }
+        })(),
         embed: (() => {
           const declared = surface?.params?.embed
           const path = declared?.path
@@ -522,7 +540,7 @@ export const readCard = async (endpoint: string): Promise<Card> => {
             : 'unknown') as Card['surfaceAuth'],
       }
     })
-    .catch(() => ({ id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: null }))
+    .catch(() => ({ id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: null, publicOrigin: null }))
 
   // **못 읽은 것을 캐시하지 않는다.** 카드가 잠깐 안 열렸다고 그 값을 기억하면
   // 프로세스가 살아 있는 내내 `agentId`·`agentVersion`이 `null`로 남고, 그 자문의

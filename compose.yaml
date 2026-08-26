@@ -49,6 +49,10 @@ services:
       AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:-}
       LEDGER_INGEST_TOKEN: ${LEDGER_INGEST_TOKEN:-}
       OPERATOR_SUBJECTS: ${OPERATOR_SUBJECTS:-}
+      # 사용자가 이 화면을 보는 주소. **없으면 에이전트 화면 조각을 들이지 않는다** —
+      # 우리 주소를 모르면 «이 카드가 우리를 가리키는가»를 가릴 수 없고, 그때
+      # 프레임이 부모의 오리진으로 빠져나올 수 있다
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
       JOB_POLL_INTERVAL_MS: ${JOB_POLL_INTERVAL_MS:-1000}
       # slime 산출물 — Hub가 계획을 낸다 (docs/hub.md §5.2·§8).
       #

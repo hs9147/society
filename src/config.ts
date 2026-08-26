@@ -48,6 +48,20 @@ export const config = {
     return unwrapped ?? required('PEPPER')
   },
 
+  /**
+   * 사용자가 이 화면을 보는 주소(예: `https://society.cho-fam.com`).
+   *
+   * **프레임을 거부하는 데 쓴다.** 카드가 이 오리진을 가리키면 들이지 않는다 —
+   * `allow-scripts`와 `allow-same-origin`을 함께 준 프레임에 **같은 오리진**을
+   * 넣으면 그것이 부모의 오리진으로 빠져나온다. 카드는 상대가 쓰는 것이므로
+   * 그 값이 정직하다고 전제하지 않는다.
+   *
+   * 없으면 프레임을 아예 들이지 않는다 — **모르면 거부한다.**
+   */
+  get publicOrigin(): string | undefined {
+    return process.env['PUBLIC_ORIGIN']
+  },
+
   // terra가 아직 없으면 비워 둔다 — 이벤트는 Outbox에 쌓여 있다가 나중에 나간다
   get terraEndpoint(): string | undefined {
     return process.env['TERRA_ENDPOINT']
