@@ -14,7 +14,13 @@ import {
 } from './directory.js'
 import { linkIdentity, requireOperator, resolveActor, verifyToken } from './auth.js'
 import { DomainError } from './errors.js'
-import { continueConsult, listExchanges, startConsult } from './gateway.js'
+import {
+  assertDelegate,
+  continueConsult,
+  listExchanges,
+  startConsult,
+  submitToSurface,
+} from './gateway.js'
 import {
   type FileRef,
   type MemberKind,
@@ -41,7 +47,7 @@ import { routeKey } from './audience.js'
 import { choFam } from './display.js'
 import { accrue, consume, creditsFor, creditsOf, erase, grant, refund } from './ledger.js'
 import { listDecisions } from './policy-gate.js'
-import { attachHub } from './hub.js'
+import { attachHub, replanForParticipant } from './hub.js'
 import { hire, listContracts, registerContract, reputationOf, submitEvaluation } from './registry.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
@@ -479,6 +485,41 @@ export const buildServer = (): FastifyInstance => {
           bearingPartyId,
         ),
       )
+  })
+
+  /**
+   * 대리 토큰을 건네 그 방의 계획을 다시 받는다.
+   *
+   * **먼저 열리고, 도착하면 채워진다.** 방을 고르는 순간에는 대리 토큰이 없어 계획이
+   * 그것 없이 나가고(방은 열린다), 화면이 상대용 토큰을 받아 여기로 보내면 **그 사람의
+   * 연결에만** 새 계획이 간다. `INFRA-13`의 저하 원칙이 흐름 자체가 된 자리다.
+   *
+   * **소켓이 아니라 REST인 이유.** 봉투로 하려면 slime에 «호스트가 봉투를 실어
+   * 보내는» 구멍을 내야 하고, 그러면 같은 오리진의 아무 스크립트나 봉투를 실을 수
+   * 있게 된다. 순서를 맞출 필요가 없으므로(위 저하 설계) 그 구멍을 안 뚫는다.
+   *
+   * **토큰은 저장하지 않는다** — 이 요청의 인자로만 흐르고 응답과 함께 사라진다.
+   */
+  app.post('/channels/:channelId/delegate', async (request, reply) => {
+    const { channelId } = request.params as { channelId: string }
+    const body = (request.body ?? {}) as Record<string, unknown>
+    if (!isNonEmptyString(body['ansName'])) throw new DomainError('ansName이 없다', 400)
+    if (!isNonEmptyString(body['delegatedToken'])) {
+      throw new DomainError('delegatedToken이 없다', 400)
+    }
+
+    const actor = await actorOf(request)
+    // 자문 경로와 **같은 검사**다 — 남의 토큰으로 남의 자산이 이 화면에 뜨지 않게
+    await assertDelegate(body['ansName'], body['delegatedToken'], actor)
+
+    // **제출이 있으면 쓰고 나서 다시 그린다.** 셋이 항상 같이 일어나므로 경로를
+    // 나누지 않는다 — 나누면 순서를 맞춰야 하고, 어긋나면 «저장했는데 화면이
+    // 그대로»가 된다. 「결과창」은 이 재계획의 산출이다
+    if (isNonEmptyString(body['input'])) {
+      await submitToSurface(body['ansName'], body['delegatedToken'], body['input'])
+    }
+    await replanForParticipant(actor, channelId, body['delegatedToken'])
+    return reply.code(204).send()
   })
 
   app.post('/consults/:consultId/answers', async (request, reply) => {

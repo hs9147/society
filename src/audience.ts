@@ -58,6 +58,9 @@ export const AUDIENCE: Record<string, Audience> = {
   'POST /channels/:channelId/messages': 'user',
   'POST /channels/:channelId/consults': 'user',
   'POST /consults/:consultId/answers': 'user',
+  // 본문이 없다(`204`). 그래도 선언한다 — **빠뜨린 경로와 «낼 말이 없는 경로»가
+  // 구별되어야** 이 표가 검사 수단으로 남는다. 실패는 사람이 읽는 사유로 나간다
+  'POST /channels/:channelId/delegate': 'user',
 
   // ── 운영 ───────────────────────────────────────────────────────────────
   /**

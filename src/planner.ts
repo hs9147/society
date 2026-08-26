@@ -182,6 +182,12 @@ const READ_TIMEOUT_MS = 2000
  */
 const AGENT_READ_ROLE = 'agent.read'
 
+/** 상대가 요청한 입력이 놓이는 자리 */
+const AGENT_INPUT_ROLE = 'agent.input'
+/** 그 입력을 보내는 행동. **화면이 실행한다** — 상대의 자격이 필요하다 */
+const AGENT_SUBMIT_ROLE = 'agent.submit'
+const AGENT_SUBMIT_ACTION = 'submit'
+
 /**
  * 그 에이전트의 오리진. `AGENT_ENDPOINTS`는 A2A 주소(`…/a2a`)를 들고 있고
  * 공개 읽기는 같은 오리진의 다른 경로에 있다 — 카드의 `url`이 «오리진 + /a2a»라
@@ -203,7 +209,20 @@ const agentOrigin = (ansName: string): string | undefined => {
 /** 그 방의 에이전트에게서 한 줄을 읽어 온다. 못 읽으면 `null` — **오류가 아니다** */
 const readAgentSurface = async (
   channel: ChannelSummary,
-): Promise<{ name: string; text: string } | null> => {
+  /**
+   * 그 방 상대의 **대리 토큰.** 화면이 사람이 방을 연 뒤에 보내 준다.
+   *
+   * **어디에도 저장되지 않는다** — 이 호출의 인자로만 살고 응답과 함께 사라진다.
+   * 「쓰고 버린다」가 아니라 **둘 곳이 없다**는 편이 잊을 자리가 없다.
+   */
+  delegatedToken?: string,
+): Promise<{
+  name: string
+  text: string
+  personal: boolean
+  /** 그 에이전트가 받아야 답할 수 있다고 말한 것(규격 §3.1 `need`) */
+  need?: { name: string; hint?: string }
+} | null> => {
   if (channel.kind !== 'C3') return null
   // `C3`는 에이전트 하나짜리 방이다. 둘 이상이면 어느 쪽 표면인지 정해지지 않으므로 내지 않는다
   if (channel.agents.length !== 1) return null
@@ -216,17 +235,45 @@ const readAgentSurface = async (
 
   // **카드가 선언했으면 그것을 쓴다.** 그러면 에이전트가 늘어도 society는 그대로다 —
   // 아래 표는 **아직 선언하지 않은 에이전트를 위한 대비책**으로만 남는다
-  const declared = await readCard(endpoint)
-    .then((card) => card.surfacePath)
-    .catch(() => null)
+  const card = await readCard(endpoint).catch(() => null)
+  const declared = card?.surfacePath ?? null
 
-  if (declared !== null) {
-    const body = await fetchJson(`${origin}${declared}`)
+  if (declared !== null && card !== null) {
+    // **모르는 요구에는 부르지 않는다.** `auth`에 이 판이 모르는 낱말이 오면
+    // 공개로 떨어뜨리는 것도 대리로 읽는 것도 틀렸다
+    if (card.surfaceAuth === 'unknown') return null
+    // 대리인데 토큰이 없으면 **부르지 않는다.** 무인증으로 던져 401을 받는 것은
+    // 상대의 로그를 더럽히고 얻는 것이 없다
+    if (card.surfaceAuth === 'delegated' && delegatedToken === undefined) return null
+    const body = await fetchJson(
+      `${origin}${declared}`,
+      card.surfaceAuth === 'delegated' ? delegatedToken : undefined,
+    )
     // **모양이 계약으로 고정돼 있다.** society가 남의 JSON을 해석하지 않는다 —
     // 해석 규칙을 카드에 실으면 그 문제가 카드로 옮겨갈 뿐 사라지지 않는다
-    const surface = body as { title?: unknown; text?: unknown } | null
+    const surface = body as {
+      title?: unknown
+      text?: unknown
+      need?: { kind?: unknown; name?: unknown; hint?: unknown }
+    } | null
     if (typeof surface?.title === 'string' && typeof surface.text === 'string') {
-      if (surface.text.trim().length > 0) return { name: surface.title, text: surface.text }
+      if (surface.text.trim().length > 0) {
+        // **`kind`가 `text`인 것만 받는다.** 모르는 종류를 입력칸으로 만들면
+        // 사용자가 넣은 것을 상대가 못 읽고, 그 실패는 제출한 뒤에 나타난다
+        const need =
+          surface.need?.kind === 'text' && typeof surface.need.name === 'string'
+            ? {
+                name: surface.need.name,
+                ...(typeof surface.need.hint === 'string' ? { hint: surface.need.hint } : {}),
+              }
+            : undefined
+        return {
+          name: surface.title,
+          text: surface.text,
+          personal: card.surfaceAuth === 'delegated',
+          ...(need === undefined ? {} : { need }),
+        }
+      }
     }
     return null
   }
@@ -237,7 +284,8 @@ const readAgentSurface = async (
   if (body === null) return null
   const text = read.extract(body)
   if (text === undefined || text.trim().length === 0) return null
-  return { name: read.name, text }
+  // 표 대비책은 공개 읽기만 담는다 — 그렇게 못박아 두었다
+  return { name: read.name, text, personal: false }
 }
 
 /**
@@ -247,9 +295,12 @@ const readAgentSurface = async (
  * mentor의 빈 스포트라이트도 *"not a failure to report to a reader"*다. 부르는 쪽이
  * 할 일은 둘 다 «조각 없음»으로 다루는 것이다.
  */
-const fetchJson = async (url: string): Promise<unknown> => {
+const fetchJson = async (url: string, bearer?: string): Promise<unknown> => {
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) })
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+      ...(bearer === undefined ? {} : { headers: { authorization: `Bearer ${bearer}` } }),
+    })
     if (!response.ok) return null
     return await response.json()
   } catch {
@@ -306,6 +357,8 @@ export type ChannelPlan = { plan: unknown; actions: Map<string, PartyState> }
 export const planForChannel = async (
   channel: ChannelSummary,
   device: DeviceView = WEB,
+  /** 그 방 상대의 대리 토큰. 저장하지 않고 이 호출로만 흐른다 */
+  delegatedToken?: string,
 ): Promise<ChannelPlan | null> => {
   const slime = core()
   if (slime === null) return null
@@ -331,17 +384,57 @@ export const planForChannel = async (
   }
 
   // **그 에이전트가 연 읽기를 한 줄 얹는다.** 못 읽으면 조각이 빠질 뿐 방은 열린다
-  const surface = await readAgentSurface(channel)
+  const surface = await readAgentSurface(channel, delegatedToken)
   if (surface !== null) {
     components.push({
       role: AGENT_READ_ROLE,
       contentRef: `artifact://society/channel/${channel.channelId}/agent-read`,
-      // **누구나 읽을 수 있는 것이다.** 사용자별로 갈리는 값이 아니므로 `personal`이
-      // 아니다 — 이 칸이 화면의 취급(가림·공유 가능 여부)을 가른다
+      // **이 칸이 화면의 취급을 가른다**(가림·공유 가능 여부). 대리로 읽은 것은
+      // 그 사람의 것이므로 `personal`이고, 공개 표면은 `public`이다 —
+      // 자산을 `public`으로 적으면 화면이 그렇게 다룬다
       risk: 'low',
-      privacy: 'public',
+      privacy: surface.personal ? 'personal' : 'public',
     })
     labels[AGENT_READ_ROLE] = { name: surface.name, summary: surface.text }
+
+    // **상대가 «이것을 받아야 답한다»고 말했으면 입력칸을 낸다**(규격 §3.1 `need`).
+    // 그 판단은 상대의 것이다 — society는 «무엇이 필요한가»를 옮길 뿐 언제
+    // 필요한지 짐작하지 않는다.
+    if (surface.need !== undefined) {
+      components.push({
+        role: AGENT_INPUT_ROLE,
+        contentRef: `artifact://society/channel/${channel.channelId}/agent-input`,
+        // **초안을 보관하지 않는다.** `personal`한 입력이 `persisted`면 서버가
+        // 24시간 들고 있게 되고, 대리 토큰조차 저장하지 않기로 한 자리에서
+        // **초안으로는 저장하는** 모순이 된다. 보관은 자료의 성격에서 따라온다
+        compose: surface.personal ? 'notPersisted' : 'persisted',
+        risk: 'low',
+        privacy: surface.personal ? 'personal' : 'public',
+      })
+      labels[AGENT_INPUT_ROLE] = {
+        name: surface.need.name,
+        ...(surface.need.hint === undefined ? {} : { summary: surface.need.hint }),
+      }
+
+      // **작성 영역은 행동이 아니다**(slime `IntentComponent.compose` 주석) —
+      // 전송을 따로 낸다. 그 행동은 **자격이 필요하므로 화면이 실행한다**
+      components.push({
+        role: AGENT_SUBMIT_ROLE,
+        contentRef: `artifact://society/channel/${channel.channelId}/agent-input`,
+        actions: [AGENT_SUBMIT_ACTION],
+        // **society가 실행할 수 없다.** 상대의 자격이 필요하고 그것은 화면이
+        // 그때 받아 온다 — Hub가 들고 있으면 15분 뒤 조용히 낡는다
+        byHost: true,
+        // `PUT`이라 덮어쓰기이고 자금 이동이 아니다. `high`로 두면 확인 관문이
+        // 붙어 매번 두 번 눌러야 하는데 그 마찰이 지키는 것이 없다
+        risk: 'low',
+        privacy: surface.personal ? 'personal' : 'public',
+      })
+      labels[AGENT_SUBMIT_ROLE] = {
+        name: '보내기',
+        actions: { [AGENT_SUBMIT_ACTION]: '보내기' },
+      }
+    }
   }
 
   let requiresConfirmation = false
