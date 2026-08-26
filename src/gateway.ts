@@ -452,6 +452,13 @@ type Card = {
    * 둘 다 틀렸으므로 부르지 않는다 — 조각이 빠지고 방은 열린다.
    */
   surfaceAuth: 'public' | 'delegated' | 'unknown'
+  /**
+   * 방에 들일 그 에이전트의 화면 조각(규격 §3.1 `embed`). 없으면 `null`.
+   *
+   * **경로다.** `surfacePath`와 같은 규칙 — 절대 URL은 거부한다. 카드가 society를
+   * 다른 호스트로 보내지 못하게 하는 그 규칙이 여기서도 값을 한다.
+   */
+  embed: { path: string; height?: number } | null
 }
 const cards = new Map<string, Card>()
 
@@ -469,12 +476,20 @@ export const readCard = async (endpoint: string): Promise<Card> => {
   const url = new URL('/.well-known/agent-card.json', endpoint).toString()
   const card = await fetch(url)
     .then(async (response) => {
-      if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const }
+      if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: null }
       const body = (await response.json()) as {
         name?: string
         version?: string
         capabilities?: {
-          extensions?: { uri?: string; params?: { name?: string; path?: string; auth?: string } }[]
+          extensions?: {
+            uri?: string
+            params?: {
+              name?: string
+              path?: string
+              auth?: string
+              embed?: { path?: unknown; height?: unknown }
+            }
+          }[]
         }
       }
       const extensions = body.capabilities?.extensions
@@ -491,6 +506,15 @@ export const readCard = async (endpoint: string): Promise<Card> => {
         // **모르는 값은 공개로 읽지 않는다.** `delegated`가 아닌 낱말이 오면
         // 그것은 이 판이 모르는 요구이고, 공개로 떨어뜨리면 **상대가 지키라고 한
         // 것을 무시하는 것**이 된다 — 부르지 않는 편이 맞다
+        embed: (() => {
+          const declared = surface?.params?.embed
+          const path = declared?.path
+          // **`/`로 시작하는 경로만.** 절대 URL이면 카드가 프레임의 목적지를
+          // 정하게 되고, 그러면 사용자의 자격이 실린 프레임이 아무 데나 열린다
+          if (typeof path !== 'string' || !path.startsWith('/')) return null
+          const height = typeof declared?.height === 'number' ? declared.height : undefined
+          return { path, ...(height === undefined ? {} : { height }) }
+        })(),
         surfaceAuth: (surface?.params?.auth === undefined
           ? 'public'
           : surface.params.auth === 'delegated'
@@ -498,7 +522,7 @@ export const readCard = async (endpoint: string): Promise<Card> => {
             : 'unknown') as Card['surfaceAuth'],
       }
     })
-    .catch(() => ({ id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const }))
+    .catch(() => ({ id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: null }))
 
   // **못 읽은 것을 캐시하지 않는다.** 카드가 잠깐 안 열렸다고 그 값을 기억하면
   // 프로세스가 살아 있는 내내 `agentId`·`agentVersion`이 `null`로 남고, 그 자문의

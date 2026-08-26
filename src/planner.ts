@@ -222,6 +222,8 @@ const readAgentSurface = async (
   personal: boolean
   /** 그 에이전트가 받아야 답할 수 있다고 말한 것(규격 §3.1 `need`) */
   need?: { name: string; hint?: string }
+  /** 방에 들일 그 에이전트의 화면 조각. 대리 토큰이 조각(`#`)으로 붙는다 */
+  embed?: { url: string; height?: number }
 } | null> => {
   if (channel.kind !== 'C3') return null
   // `C3`는 에이전트 하나짜리 방이다. 둘 이상이면 어느 쪽 표면인지 정해지지 않으므로 내지 않는다
@@ -267,11 +269,27 @@ const readAgentSurface = async (
                 ...(typeof surface.need.hint === 'string' ? { hint: surface.need.hint } : {}),
               }
             : undefined
+        // **자기 오리진은 들이지 않는다.** 경로만 받으므로 여기 올 수 없지만,
+        // 실수의 대가가 커서 한 겹 더 둔다 — 같은 오리진을 `allow-scripts`와 함께
+        // 들이면 프레임이 이 화면의 오리진으로 빠져나온다
+        const embed =
+          card.embed !== null && new URL(origin).origin !== `http://${config.host}:${config.port}`
+            ? {
+                // **토큰을 조각으로 붙인다.** 조각은 서버로 전송되지 않아 접근
+                // 로그·리퍼러에 남지 않는다 — Hub가 질의 문자열을 거부한 것과 같은 판단
+                url: `${origin}${card.embed.path}${
+                  delegatedToken === undefined ? '' : `#token=${encodeURIComponent(delegatedToken)}`
+                }`,
+                ...(card.embed.height === undefined ? {} : { height: card.embed.height }),
+              }
+            : undefined
+
         return {
           name: surface.title,
           text: surface.text,
           personal: card.surfaceAuth === 'delegated',
           ...(need === undefined ? {} : { need }),
+          ...(embed === undefined ? {} : { embed }),
         }
       }
     }
@@ -394,6 +412,9 @@ export const planForChannel = async (
       // 자산을 `public`으로 적으면 화면이 그렇게 다룬다
       risk: 'low',
       privacy: surface.personal ? 'personal' : 'public',
+      // **«들일 수 있다»만 말한다.** 실제로 들일지는 계획기가 정한다 — 워치·글래스에
+      // 웹페이지를 띄우면 화면이 통째로 어긋나고, 그 판단은 표면을 아는 곳의 것이다
+      ...(surface.embed === undefined ? {} : { embed: surface.embed }),
     })
     labels[AGENT_READ_ROLE] = { name: surface.name, summary: surface.text }
 
