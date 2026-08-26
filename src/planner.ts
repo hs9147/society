@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { config } from './config.js'
+import { readCard } from './gateway.js'
 import type { ChannelSummary } from './messaging.js'
 import { getParty, type PartyState } from './party.js'
 import { buildTransitionIntents } from './ui-intent.js'
@@ -148,6 +149,24 @@ const AGENT_READS: Record<string, AgentRead> = {
       return typeof question === 'string' ? question : undefined
     },
   },
+  /**
+   * **`/knowledge/current`가 아니라 `spotlight`다.** 전자는 발행된 지식 **그래프
+   * 전체**(`{nodes, edges}`)라 방 안에 한 줄로 낼 것이 아니고, 후자는 **큐레이터가
+   * 쓴 `headline`**을 주는 홈 표면이다 — mentor 자신이 *"The home surface"*라 적었다.
+   *
+   * **빈 배열이 정상이다.** 슬롯이 없거나, 그 슬롯이 가리키는 노드가 발행 그래프에서
+   * 빠지면 조용히 사라진다 — mentor가 *"not a failure to report to a reader"*로
+   * 정해 둔 자리이고, 여기서도 조각 없음으로 같게 다룬다.
+   */
+  'mentor.knowledge.v1': {
+    path: '/api/v1/spotlight',
+    name: '오늘의 지식',
+    extract: (body) => {
+      if (!Array.isArray(body)) return undefined
+      const first = body[0] as { headline?: unknown } | undefined
+      return typeof first?.headline === 'string' ? first.headline : undefined
+    },
+  },
 }
 
 /**
@@ -191,22 +210,50 @@ const readAgentSurface = async (
   const ansName = channel.agents[0]?.ansName
   if (typeof ansName !== 'string') return null
 
-  const read = AGENT_READS[ansName]
+  const endpoint = config.agentEndpoints[ansName]
   const origin = agentOrigin(ansName)
-  if (read === undefined || origin === undefined) return null
+  if (endpoint === undefined || origin === undefined) return null
 
+  // **카드가 선언했으면 그것을 쓴다.** 그러면 에이전트가 늘어도 society는 그대로다 —
+  // 아래 표는 **아직 선언하지 않은 에이전트를 위한 대비책**으로만 남는다
+  const declared = await readCard(endpoint)
+    .then((card) => card.surfacePath)
+    .catch(() => null)
+
+  if (declared !== null) {
+    const body = await fetchJson(`${origin}${declared}`)
+    // **모양이 계약으로 고정돼 있다.** society가 남의 JSON을 해석하지 않는다 —
+    // 해석 규칙을 카드에 실으면 그 문제가 카드로 옮겨갈 뿐 사라지지 않는다
+    const surface = body as { title?: unknown; text?: unknown } | null
+    if (typeof surface?.title === 'string' && typeof surface.text === 'string') {
+      if (surface.text.trim().length > 0) return { name: surface.title, text: surface.text }
+    }
+    return null
+  }
+
+  const read = AGENT_READS[ansName]
+  if (read === undefined) return null
+  const body = await fetchJson(`${origin}${read.path}`)
+  if (body === null) return null
+  const text = read.extract(body)
+  if (text === undefined || text.trim().length === 0) return null
+  return { name: read.name, text }
+}
+
+/**
+ * 한 번 읽어 JSON으로 푼다. **못 읽으면 `null`이고 그것이 오류가 아니다.**
+ *
+ * **404를 고장과 가르지 않는다.** ethos 저장소가 *"빈 DB에서 정상"*이라 적어 두었고,
+ * mentor의 빈 스포트라이트도 *"not a failure to report to a reader"*다. 부르는 쪽이
+ * 할 일은 둘 다 «조각 없음»으로 다루는 것이다.
+ */
+const fetchJson = async (url: string): Promise<unknown> => {
   try {
-    const response = await fetch(`${origin}${read.path}`, {
-      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-    })
-    // **404는 «오늘 것이 아직 없다»이지 고장이 아니다.** ethos 저장소가 그렇게 적어
-    // 두었다 — *"빈 DB에서 정상"*. 둘을 가르지 않고 똑같이 «조각 없음»으로 다룬다
+    const response = await fetch(url, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) })
     if (!response.ok) return null
-    const text = read.extract(await response.json())
-    if (text === undefined || text.trim().length === 0) return null
-    return { name: read.name, text }
+    return await response.json()
   } catch {
-    // 시한 초과·연결 거부·JSON 아님 — 전부 «조각 없음»이다
+    // 시한 초과·연결 거부·JSON 아님 — 전부 같다
     return null
   }
 }

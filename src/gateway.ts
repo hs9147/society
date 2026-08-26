@@ -349,29 +349,57 @@ const readTask = (body: {
  * `agent.id`·`version`은 **응답에 없다 — 양쪽 다.** 카드에서 읽는다(5차 답변 Q5-1-3).
  * 표시는 slime이 하므로 society는 값을 옮겨 담기만 한다(I-1).
  */
-type Card = { id: string | null; version: string | null }
+type Card = {
+  id: string | null
+  version: string | null
+  /**
+   * 그 에이전트가 **방에 낼 한 줄**을 어디서 읽는지. 카드가 선언하지 않으면 `null`.
+   *
+   * **URL이 아니라 경로다.** 카드의 `url`은 공개 주소(`https://…cho-fam.com/a2a`)인데
+   * 지금 인증서가 내부 CA라 society가 신뢰하지 않는다 — 실측으로
+   * `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`가 났다. 경로로 두면 **카드를 읽은 그
+   * 오리진에 붙여** 풀리므로 안에서도 밖에서도 같은 카드가 맞는다.
+   */
+  surfacePath: string | null
+}
 const cards = new Map<string, Card>()
 
-const readCard = async (endpoint: string): Promise<Card> => {
+/** 방에 낼 한 줄을 선언하는 확장. `params.path`가 그 경로다 */
+const SURFACE_EXTENSION = 'https://cho-fam.com/channel-surface/v1'
+
+/**
+ * 그 엔드포인트의 카드. **`planner`도 이것을 쓴다** — 카드를 두 번 읽으면 캐시도
+ * 둘이 되고, 한쪽만 갱신되는 상태가 만들어진다.
+ */
+export const readCard = async (endpoint: string): Promise<Card> => {
   const cached = cards.get(endpoint)
   if (cached) return cached
 
   const url = new URL('/.well-known/agent-card.json', endpoint).toString()
   const card = await fetch(url)
     .then(async (response) => {
-      if (!response.ok) return { id: null, version: null }
+      if (!response.ok) return { id: null, version: null, surfacePath: null }
       const body = (await response.json()) as {
         name?: string
         version?: string
-        capabilities?: { extensions?: { uri?: string; params?: { name?: string } }[] }
+        capabilities?: {
+          extensions?: { uri?: string; params?: { name?: string; path?: string } }[]
+        }
       }
+      const extensions = body.capabilities?.extensions
       // ANS 확장이 실린 이름이 곧 식별자다. 없으면 카드 이름으로 떨어진다
-      const ans = body.capabilities?.extensions?.find((extension) =>
-        extension.uri?.includes('/ans/'),
-      )
-      return { id: ans?.params?.name ?? body.name ?? null, version: body.version ?? null }
+      const ans = extensions?.find((extension) => extension.uri?.includes('/ans/'))
+      const surface = extensions?.find((extension) => extension.uri === SURFACE_EXTENSION)
+      // **`/`로 시작하는 경로만 받는다.** 절대 URL이 오면 오리진을 갈아탈 수 있고,
+      // 그것은 카드가 society를 **다른 호스트로 보내는** 자리가 된다
+      const path = surface?.params?.path
+      return {
+        id: ans?.params?.name ?? body.name ?? null,
+        version: body.version ?? null,
+        surfacePath: typeof path === 'string' && path.startsWith('/') ? path : null,
+      }
     })
-    .catch(() => ({ id: null, version: null }))
+    .catch(() => ({ id: null, version: null, surfacePath: null }))
 
   // **못 읽은 것을 캐시하지 않는다.** 카드가 잠깐 안 열렸다고 그 값을 기억하면
   // 프로세스가 살아 있는 내내 `agentId`·`agentVersion`이 `null`로 남고, 그 자문의
