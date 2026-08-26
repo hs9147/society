@@ -217,6 +217,52 @@ const routeFor = (ansName: string): Route => {
  * 대상까지 함께 본다. 상대의 이름으로 검증하므로 **`aud`가 다른 토큰은 여기서
  * 걸린다** — 상대에게 보내 거절당하는 것보다 앞이고, 사유가 또렷하다.
  */
+/**
+ * 사람이 방에서 쓴 것을 그 상대에게 보낸다 — **같은 경로에 `PUT`**(규격 §3.1).
+ *
+ * **읽는 곳과 쓰는 곳이 같다.** 경로를 따로 선언하면 둘이 어긋날 자리가 생기고,
+ * 그때 «읽히는데 저장이 안 된다»가 난다.
+ *
+ * **방향은 카드가 정하지 못한다.** 경로는 카드를 읽은 오리진에 붙고 절대 URL은
+ * 거부되므로(`readCard`), 사람이 쓴 글도 대리 토큰도 **그 상대 밖으로 나가지
+ * 않는다.**
+ *
+ * 실패해도 던지지 않는다 — 부르는 쪽이 이어서 재계획하고, **상대가 거절했으면
+ * 그 사유가 다음 화면의 `text`로 온다.** 여기서 던지면 화면이 아무것도 못 받는다.
+ */
+export const submitToSurface = async (
+  ansName: string,
+  delegatedToken: string,
+  input: string,
+): Promise<void> => {
+  const endpoint = config.agentEndpoints[ansName]
+  if (endpoint === undefined) return
+  const card = await readCard(endpoint).catch(() => null)
+  if (card?.surfacePath == null || card.surfaceAuth !== 'delegated') return
+
+  const origin = (() => {
+    try {
+      return new URL(endpoint).origin
+    } catch {
+      return null
+    }
+  })()
+  if (origin === null) return
+
+  await fetch(`${origin}${card.surfacePath}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${delegatedToken}` },
+    body: input,
+    signal: AbortSignal.timeout(SUBMIT_TIMEOUT_MS),
+  }).catch(() => undefined)
+}
+
+/**
+ * 제출은 읽기보다 넉넉히 준다. 읽기는 **없으면 조각만 빠지지만**, 제출은 사람이
+ * 쓴 것이라 잃으면 다시 써야 한다.
+ */
+const SUBMIT_TIMEOUT_MS = 10_000
+
 export const assertDelegate = async (
   ansName: string,
   delegatedToken: string,

@@ -14,7 +14,13 @@ import {
 } from './directory.js'
 import { linkIdentity, requireOperator, resolveActor, verifyToken } from './auth.js'
 import { DomainError } from './errors.js'
-import { assertDelegate, continueConsult, listExchanges, startConsult } from './gateway.js'
+import {
+  assertDelegate,
+  continueConsult,
+  listExchanges,
+  startConsult,
+  submitToSurface,
+} from './gateway.js'
 import {
   type FileRef,
   type MemberKind,
@@ -505,6 +511,13 @@ export const buildServer = (): FastifyInstance => {
     const actor = await actorOf(request)
     // 자문 경로와 **같은 검사**다 — 남의 토큰으로 남의 자산이 이 화면에 뜨지 않게
     await assertDelegate(body['ansName'], body['delegatedToken'], actor)
+
+    // **제출이 있으면 쓰고 나서 다시 그린다.** 셋이 항상 같이 일어나므로 경로를
+    // 나누지 않는다 — 나누면 순서를 맞춰야 하고, 어긋나면 «저장했는데 화면이
+    // 그대로»가 된다. 「결과창」은 이 재계획의 산출이다
+    if (isNonEmptyString(body['input'])) {
+      await submitToSurface(body['ansName'], body['delegatedToken'], body['input'])
+    }
     await replanForParticipant(actor, channelId, body['delegatedToken'])
     return reply.code(204).send()
   })
