@@ -217,7 +217,7 @@ const routeFor = (ansName: string): Route => {
  * 대상까지 함께 본다. 상대의 이름으로 검증하므로 **`aud`가 다른 토큰은 여기서
  * 걸린다** — 상대에게 보내 거절당하는 것보다 앞이고, 사유가 또렷하다.
  */
-const assertDelegate = async (
+export const assertDelegate = async (
   ansName: string,
   delegatedToken: string,
   participantRef: string,
@@ -394,6 +394,18 @@ type Card = {
    * 오리진에 붙여** 풀리므로 안에서도 밖에서도 같은 카드가 맞는다.
    */
   surfacePath: string | null
+  /**
+   * 그 표면을 **무엇으로 부르는가**(규격 §3.1 `params.auth`).
+   *
+   * - `public` — 선언이 없다. 인증 없이 부른다
+   * - `delegated` — 그 사람의 토큰이 있을 때만 부른다
+   * - `unknown` — **이 판이 모르는 요구다. 부르지 않는다**
+   *
+   * 셋째가 중요하다. 모르는 값을 공개로 떨어뜨리면 **상대가 지키라고 한 것을
+   * 무시하는 것**이고, 대리로 읽으면 **모르는 요구에 사용자 토큰을 보내는 것**이다.
+   * 둘 다 틀렸으므로 부르지 않는다 — 조각이 빠지고 방은 열린다.
+   */
+  surfaceAuth: 'public' | 'delegated' | 'unknown'
 }
 const cards = new Map<string, Card>()
 
@@ -411,12 +423,12 @@ export const readCard = async (endpoint: string): Promise<Card> => {
   const url = new URL('/.well-known/agent-card.json', endpoint).toString()
   const card = await fetch(url)
     .then(async (response) => {
-      if (!response.ok) return { id: null, version: null, surfacePath: null }
+      if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const }
       const body = (await response.json()) as {
         name?: string
         version?: string
         capabilities?: {
-          extensions?: { uri?: string; params?: { name?: string; path?: string } }[]
+          extensions?: { uri?: string; params?: { name?: string; path?: string; auth?: string } }[]
         }
       }
       const extensions = body.capabilities?.extensions
@@ -430,9 +442,17 @@ export const readCard = async (endpoint: string): Promise<Card> => {
         id: ans?.params?.name ?? body.name ?? null,
         version: body.version ?? null,
         surfacePath: typeof path === 'string' && path.startsWith('/') ? path : null,
+        // **모르는 값은 공개로 읽지 않는다.** `delegated`가 아닌 낱말이 오면
+        // 그것은 이 판이 모르는 요구이고, 공개로 떨어뜨리면 **상대가 지키라고 한
+        // 것을 무시하는 것**이 된다 — 부르지 않는 편이 맞다
+        surfaceAuth: (surface?.params?.auth === undefined
+          ? 'public'
+          : surface.params.auth === 'delegated'
+            ? 'delegated'
+            : 'unknown') as Card['surfaceAuth'],
       }
     })
-    .catch(() => ({ id: null, version: null, surfacePath: null }))
+    .catch(() => ({ id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const }))
 
   // **못 읽은 것을 캐시하지 않는다.** 카드가 잠깐 안 열렸다고 그 값을 기억하면
   // 프로세스가 살아 있는 내내 `agentId`·`agentVersion`이 `null`로 남고, 그 자문의

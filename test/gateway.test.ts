@@ -305,6 +305,41 @@ test('mentor 요청에 참여자 식별자가 어떤 형태로도 없다', async
  * 가른 뒤로 조용히 낡았다 — 대리 자문을 실제로 돌린 적이 없어 드러나지 않았다.
  * 상대에게 보내 거절당하기 전에 **여기서 걸린다.**
  */
+/**
+ * **대리 토큰 건네기도 자문과 같은 검사를 받는다.**
+ *
+ * 이 경로는 계획을 다시 만들 뿐이지만, 그 계획에 **그 사람의 자산이 실린다** —
+ * 남의 토큰이 통하면 남의 금액이 이 화면에 뜬다.
+ */
+test('대리 건네기 — society 토큰도, 남의 토큰도 거부한다', async () => {
+  const channelId = await openChannelWith(alice)
+  const bob = await makeActor(app, `bob2-${randomUUID()}`)
+
+  const wrongAudience = await app.inject({
+    method: 'POST',
+    url: `/channels/${channelId}/delegate`,
+    headers: alice.auth,
+    payload: { ansName: 'afo.finance.v1', delegatedToken: alice.token },
+  })
+  assert.equal(wrongAudience.statusCode, 401)
+
+  const notMine = await app.inject({
+    method: 'POST',
+    url: `/channels/${channelId}/delegate`,
+    headers: alice.auth,
+    payload: { ansName: 'afo.finance.v1', delegatedToken: bob.delegated('afo.finance.v1') },
+  })
+  assert.equal(notMine.statusCode, 403)
+
+  const mine = await app.inject({
+    method: 'POST',
+    url: `/channels/${channelId}/delegate`,
+    headers: alice.auth,
+    payload: { ansName: 'afo.finance.v1', delegatedToken: alice.delegated('afo.finance.v1') },
+  })
+  assert.equal(mine.statusCode, 204)
+})
+
 test('society로 온 토큰은 대리에 쓰이지 않는다 — 상대 이름이 실려야 한다', async () => {
   received.length = 0
   mode = 'completed'

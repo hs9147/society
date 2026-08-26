@@ -119,10 +119,18 @@ const menuEnvelope = (
   data: {
     channels: channels.map((channel) => {
       const label = labelOf(channel)
+      // **그 방의 상대 이름.** 호스트가 «이 방은 대리 토큰이 필요한가»를 이 값으로
+      // 판단하고, 필요하면 그 이름으로 교환해 `chofam.delegate`를 보낸다.
+      //
+      // **slime은 이 값을 모른다** — `MenuShell`이 읽는 것은 `channelId`·`label`·
+      // `kind` 셋뿐이고 나머지는 지나간다. 계약에 칸을 더한 것이 아니라 **우리가
+      // 우리 화면에 필요한 값을 우리 봉투에 실은 것**이다.
+      const ansName = channel.agents.length === 1 ? channel.agents[0]?.ansName : undefined
       return {
         channelId: channel.channelId,
         kind: channel.kind,
         ...(label === undefined ? {} : { label }),
+        ...(ansName == null ? {} : { ansName }),
       }
     }),
     // **고른 칸을 표시하는 것은 우리 몫이다.** `MenuShell`이 이 값으로
@@ -196,12 +204,17 @@ const connections = new Set<Connection>()
  *
  * **`core`가 없으면 계획이 없다.** 그래도 채널은 열린다(`INFRA-13`의 판단)
  */
-const pushPlanTo = async (connection: Connection, channelId: string): Promise<void> => {
+const pushPlanTo = async (
+  connection: Connection,
+  channelId: string,
+  /** 그 방 상대의 대리 토큰. 저장하지 않고 이 호출로만 흐른다 */
+  delegatedToken?: string,
+): Promise<void> => {
   const summary = (await listMyChannels(connection.participantId)).find(
     (c) => c.channelId === channelId,
   )
   const planned =
-    summary === undefined ? null : await planForChannel(summary, connection.device)
+    summary === undefined ? null : await planForChannel(summary, connection.device, delegatedToken)
   connection.actions = planned?.actions ?? new Map()
   if (planned === null) return
   try {
@@ -289,6 +302,35 @@ const tokenOfHandshake = (headers: Record<string, string | string[] | undefined>
  * 풀면 **인증되지 않은 연결이 열려 있는 창**이 생긴다 — afo가 검증 키를 두고 같은
  * 판단을 했다: *"그 상태로 서 있는 서버가 없는 서버보다 위험하다."*
  */
+/**
+ * 대리 토큰이 도착했다 — **그 사람의 연결에만** 계획을 다시 보낸다.
+ *
+ * **`replanChannel`을 쓰지 않는다.** 그것은 그 방을 보는 **모든 연결**에 보내는데,
+ * 대리로 읽은 것은 그 사람의 것이다. 지금 `C3`에 사람이 하나뿐이라 실제로는 새지
+ * 않지만 **그 사실에 기대지 않는다** — 방 구조가 바뀌는 순간 조용히 새고, 그 종류는
+ * 늦게 발견된다.
+ *
+ * 토큰은 인자로만 흐른다. 연결에도 DB에도 남지 않으므로 **비우는 것을 잊을 자리가
+ * 없다.**
+ */
+export const replanForParticipant = async (
+  participantId: string,
+  channelId: string,
+  delegatedToken: string,
+): Promise<void> => {
+  await Promise.all(
+    [...connections]
+      .filter((c) => c.participantId === participantId && c.channelId === channelId)
+      .map(async (connection) => {
+        try {
+          await pushPlanTo(connection, channelId, delegatedToken)
+        } catch {
+          // 한 연결에서 던져도 나머지 화면은 갱신된다 — `replanChannel`과 같은 규율
+        }
+      }),
+  )
+}
+
 export const attachHub = (app: FastifyInstance): void => {
   app.get(
     '/channel',
