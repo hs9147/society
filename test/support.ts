@@ -76,7 +76,19 @@ export const mintToken = (subject: string, options: TokenOptions = {}): string =
   return `${header}.${payload}.${base64url(signature)}`
 }
 
-export type Actor = { participantId: string; token: string; auth: { authorization: string } }
+export type Actor = {
+  participantId: string
+  token: string
+  auth: { authorization: string }
+  /**
+   * 그 상대 이름으로 발급한 **대리 토큰.**
+   *
+   * `aud` 축을 가른 뒤로 상대는 자기 이름이 실린 토큰만 받는다. society로 온
+   * 토큰(`aud: society`)을 그대로 넘기면 거절되므로, 대리 경로를 부르는 쪽은
+   * 상대용을 따로 실어 보낸다 — 실제 화면이 하는 일과 같다.
+   */
+  delegated: (audience: string) => string
+}
 
 /** 운영자 자격. Directory 명부에 넣는 두 경로는 이것으로만 통한다 (4차 답변 A-1) */
 export const operatorAuth = (): { authorization: string } => ({
@@ -106,7 +118,12 @@ export const makeActor = async (app: FastifyInstance, name: string): Promise<Act
   })
 
   const token = mintToken(subject)
-  return { participantId: created.id, token, auth: { authorization: `Bearer ${token}` } }
+  return {
+    participantId: created.id,
+    token,
+    auth: { authorization: `Bearer ${token}` },
+    delegated: (audience) => mintToken(subject, { audience }),
+  }
 }
 
 /**

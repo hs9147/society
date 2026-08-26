@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { config } from './config.js'
 import { pool, transaction } from './db.js'
-import { resolveEndpoint } from './directory.js'
+import { verifyToken } from './auth.js'
+import { findByIdentity, resolveEndpoint } from './directory.js'
 import { DomainError } from './errors.js'
 import type { ChannelKind } from './messaging.js'
 import { enqueue } from './outbox.js'
@@ -197,15 +198,47 @@ const routeFor = (ansName: string): Route => {
 /**
  * 서비스 신원은 배포 설정의 공유 비밀이고, 사용자 대리는 호출자가 준 토큰이다.
  * 대리 경로에 토큰이 없으면 부르지 않는다 — 신원 없이 사용자를 대리할 수 없다.
+ *
+ * **대리 토큰은 society로 온 토큰과 다른 것이다.** `aud` 축을 가른 뒤로 상대는
+ * 자기 이름이 실린 토큰만 받는다(`ethos.decision.v1`·`afo.finance.v1`). 종전에는
+ * 요청의 토큰을 그대로 넘겼고 그것은 `aud: society`라 **상대가 «대상이 다르다»로
+ * 거절한다** — 축을 가르기 전에 맞던 코드가 조용히 낡은 자리다.
+ *
+ * **society가 대신 발급받지 않는다.** 그러려면 발급자가 society에게 «아무 사용자나
+ * 대리하라»를 허용해야 하고, 그 신뢰는 이 기능이 요구하는 것보다 훨씬 크다.
+ * 화면이 상대별 토큰을 받아 함께 보낸다 — 짧고, 그 요청에만 쓰인다.
  */
-const credentialFor = (route: Route, userToken?: string): string => {
+/**
+ * 그 대리 토큰이 **정말 이 사람의 것인가.**
+ *
+ * 안 보면 남의 토큰을 실어 그 사람으로 자문을 열 수 있고, 그때 **비용과 증적은
+ * 발의자에게 붙는다** — 원장과 감사가 서로 다른 사람을 가리키는 상태가 만들어진다.
+ *
+ * 대상까지 함께 본다. 상대의 이름으로 검증하므로 **`aud`가 다른 토큰은 여기서
+ * 걸린다** — 상대에게 보내 거절당하는 것보다 앞이고, 사유가 또렷하다.
+ */
+const assertDelegate = async (
+  ansName: string,
+  delegatedToken: string,
+  participantRef: string,
+): Promise<void> => {
+  const identity = await verifyToken(delegatedToken, ansName).catch(() => {
+    throw new DomainError(`대리 토큰이 ${ansName}의 것이 아니다`, 401)
+  })
+  const owner = await findByIdentity(identity)
+  if (owner?.id !== participantRef) {
+    throw new DomainError('대리 토큰의 주인이 요청자와 다르다', 403)
+  }
+}
+
+const credentialFor = (route: Route, delegatedToken?: string): string => {
   if (route.identity === 'service') {
     const token = config.agentServiceToken
     if (!token) throw new DomainError('서비스 신원 토큰이 설정되지 않았다', 503)
     return token
   }
-  if (!userToken) throw new DomainError('사용자 대리 경로에는 사용자 토큰이 필요하다', 401)
-  return userToken
+  if (!delegatedToken) throw new DomainError('사용자 대리 경로에는 그 상대의 토큰이 필요하다', 401)
+  return delegatedToken
 }
 
 /**
@@ -514,6 +547,9 @@ export const startConsult = async (
 ): Promise<ConsultResult> => {
   const route = routeFor(ansName)
   const endpoint = resolveEndpoint(ansName)
+  if (route.identity === 'delegated' && userToken !== undefined) {
+    await assertDelegate(ansName, userToken, initiatorRef)
+  }
   const credential = credentialFor(route, userToken)
   const idempotency = idempotencyOf(channelId, initiatorRef, utterance)
 
@@ -624,6 +660,9 @@ export const continueConsult = async (
   })
 
   const endpoint = resolveEndpoint(loaded.consult.agent_ans_name)
+  if (loaded.route.identity === 'delegated' && userToken !== undefined) {
+    await assertDelegate(loaded.consult.agent_ans_name, userToken, participantRef)
+  }
   const task = await call(
     endpoint,
     credentialFor(loaded.route, userToken),

@@ -69,7 +69,18 @@ export const forgetKeys = (): void => {
   cached = undefined
 }
 
-export const verifyToken = async (token: string): Promise<Identity> => {
+export const verifyToken = async (
+  token: string,
+  /**
+   * 이 토큰이 **누구를 향한 것인가.** 기본은 society 자신이다.
+   *
+   * **대리 경로에서는 상대의 이름이 온다.** `aud` 축을 가른 뒤로 사용자 토큰은
+   * 대상마다 다르고(`ethos.decision.v1`·`afo.finance.v1`), society로 온 토큰을
+   * 그대로 넘기면 상대가 «대상이 다르다»로 거절한다 — 그 축이 설계대로 막는
+   * 자리이므로 우회하지 않고 **맞는 토큰을 받는다.**
+   */
+  audience: string = config.oidcAudience,
+): Promise<Identity> => {
   const [rawHeader, rawPayload, rawSignature] = token.split('.')
   if (!rawHeader || !rawPayload || !rawSignature) throw new DomainError('토큰 형식이 아니다', 401)
 
@@ -96,7 +107,6 @@ export const verifyToken = async (token: string): Promise<Identity> => {
   if (claims.iss !== issuer) throw new DomainError('발급자가 다르다', 401)
   if (!claims.sub) throw new DomainError('sub가 없다', 401)
 
-  const audience = config.oidcAudience
   const claimed = Array.isArray(claims.aud) ? claims.aud : claims.aud ? [claims.aud] : []
   if (!claimed.includes(audience)) throw new DomainError('대상이 다르다', 401)
 
