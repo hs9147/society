@@ -365,6 +365,25 @@ export const attachHub = (app: FastifyInstance): void => {
               })
             }
 
+            /**
+             * **아직 다루지 않는 봉투는 조용히 넘긴다.**
+             *
+             * 렌더러는 채널과 무관한 것도 보낸다 — `slime.continuity.heartbeat`
+             * (주기적이다) · `slime.render.focus` · `slime.draft.checkpoint` ·
+             * `slime.user.override`. 넷 다 `channelId`를 싣지 않는다.
+             *
+             * 종전에는 아래 관문이 그것들을 전부 *"channelId가 없다"*로 되돌려
+             * 보냈고, **하트비트가 주기적이라 오류가 끝없이 쌓였다.** 실제
+             * 브라우저로 붙어서야 드러났다 — 프로토콜 구동 시험은 Hub가 구현한
+             * 셋만 보냈으므로 이 자리를 밟지 않았다.
+             *
+             * **모르는 것을 거부로 답하지 않는다.** 이쪽이 아직 안 지은 것을
+             * 상대의 잘못으로 적으면, 화면에는 «거부됨»이 뜨는데 고칠 것이
+             * 상대에게 없다.
+             */
+            const CHANNEL_SCOPED = new Set(['slime.channel.select', 'slime.channel.message'])
+            if (envelope.type !== 'slime.user.action' && !CHANNEL_SCOPED.has(envelope.type)) return
+
             // **행동 봉투는 채널을 싣지 않는다.** 렌더러가 `{ actionId }` 하나만 보낸다
             // (`Main.kt`의 `send("slime.user.action", …)`) — 그러므로 **고른 채널**이
             // 그 자리다. 나머지 봉투는 그대로 자기가 가리키는 채널을 쓴다
