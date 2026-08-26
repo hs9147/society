@@ -460,7 +460,10 @@ export const buildServer = (): FastifyInstance => {
       ? body['bearingPartyId']
       : undefined
 
-    // 대리 경로에 넘기는 사용자 토큰이 곧 이 요청의 토큰이다
+    // **대리 토큰은 이 요청의 토큰이 아니다.** `aud` 축을 가른 뒤로 상대는 자기
+    // 이름이 실린 토큰만 받는다 — 화면이 그 상대용으로 따로 교환해 함께 보낸다.
+    // 서비스 신원 경로(mentor)에는 없어도 되므로 선택이다.
+    const delegated = isNonEmptyString(body['delegatedToken']) ? body['delegatedToken'] : undefined
     const actor = await actorOf(request)
     return reply
       .code(201)
@@ -470,7 +473,7 @@ export const buildServer = (): FastifyInstance => {
           actor,
           body['ansName'],
           body['utterance'],
-          tokenOf(request),
+          delegated,
           skill,
           input,
           bearingPartyId,
@@ -484,8 +487,10 @@ export const buildServer = (): FastifyInstance => {
 
     if (!isNonEmptyString(body['answer'])) throw new DomainError('answer가 없다', 400)
 
+    // 이어지는 턴도 대리 토큰이 필요하다 — 상대는 매 요청에서 자기 이름을 본다
+    const delegated = isNonEmptyString(body['delegatedToken']) ? body['delegatedToken'] : undefined
     const actor = await actorOf(request)
-    return reply.send(await continueConsult(consultId, actor, body['answer'], tokenOf(request)))
+    return reply.send(await continueConsult(consultId, actor, body['answer'], delegated))
   })
 
   // ── 원장 수신 4경로 (IR-2 §2) ──────────────────────────────────────────

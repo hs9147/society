@@ -206,11 +206,18 @@ const consult = async (
   actor: Actor | null,
   payload: Record<string, unknown>,
 ): Promise<{ statusCode: number; body: Record<string, unknown> }> => {
+  // **대리 경로에는 그 상대용 토큰을 함께 싣는다.** 화면이 하는 일과 같다 —
+  // `aud` 축을 가른 뒤로 society로 온 토큰은 상대가 받지 않는다.
+  const target = payload['ansName']
+  const delegated =
+    actor && typeof target === 'string' && target !== 'mentor.knowledge.v1'
+      ? { delegatedToken: actor.delegated(target) }
+      : {}
   const response = await app.inject({
     method: 'POST',
     url: `/channels/${channelId}/consults`,
     ...(actor ? { headers: actor.auth } : {}),
-    payload,
+    payload: { ...payload, ...delegated },
   })
   return { statusCode: response.statusCode, body: response.json() as Record<string, unknown> }
 }
@@ -232,7 +239,11 @@ test('ethos 자문이 input-required로 되돌아오고 이어받아 completed�
     method: 'POST',
     url: `/consults/${started.body['consultId']}/answers`,
     headers: alice.auth,
-    payload: { answer: '상한 300만원입니다' },
+    // 이어지는 턴도 상대는 자기 이름을 본다 — 매 요청이 그 토큰을 나른다
+    payload: {
+      answer: '상한 300만원입니다',
+      delegatedToken: alice.delegated('ethos.decision.v1'),
+    },
   })
   assert.equal(answered.statusCode, 200)
   assert.equal((answered.json() as { state: string }).state, 'completed')
@@ -287,6 +298,55 @@ test('mentor 요청에 참여자 식별자가 어떤 형태로도 없다', async
   assert.ok(!JSON.stringify(logged.payload).includes(alice.participantId))
 })
 
+/**
+ * **`aud` 축이 대리 경로에서도 지켜지는가.**
+ *
+ * 종전에는 요청의 토큰(`aud: society`)을 그대로 넘겼다. 축을 가르기 전에는 맞았고
+ * 가른 뒤로 조용히 낡았다 — 대리 자문을 실제로 돌린 적이 없어 드러나지 않았다.
+ * 상대에게 보내 거절당하기 전에 **여기서 걸린다.**
+ */
+test('society로 온 토큰은 대리에 쓰이지 않는다 — 상대 이름이 실려야 한다', async () => {
+  received.length = 0
+  mode = 'completed'
+  const channelId = await openChannelWith(alice)
+
+  const wrong = await app.inject({
+    method: 'POST',
+    url: `/channels/${channelId}/consults`,
+    headers: alice.auth,
+    payload: { ansName: 'afo.finance.v1', utterance: '질문', skill: 'settlement-draft', delegatedToken: alice.token },
+  })
+  assert.equal(wrong.statusCode, 401)
+  assert.equal(received.length, 0, '거절된 요청은 상대에게 나가지 않는다')
+})
+
+/**
+ * **남의 대리 토큰으로 그 사람이 되지 못한다.**
+ *
+ * 안 막으면 비용과 증적이 발의자에게 붙는데 상대는 다른 사람을 본다 — 원장과
+ * 감사가 서로 다른 사람을 가리킨다.
+ */
+test('대리 토큰의 주인이 요청자와 다르면 거부한다', async () => {
+  received.length = 0
+  mode = 'completed'
+  const bob = await makeActor(app, `bob-${randomUUID()}`)
+  const channelId = await openChannelWith(alice)
+
+  const stolen = await app.inject({
+    method: 'POST',
+    url: `/channels/${channelId}/consults`,
+    headers: alice.auth,
+    payload: {
+      ansName: 'afo.finance.v1',
+      utterance: '질문',
+      skill: 'settlement-draft',
+      delegatedToken: bob.delegated('afo.finance.v1'),
+    },
+  })
+  assert.equal(stolen.statusCode, 403)
+  assert.equal(received.length, 0)
+})
+
 test('mentor는 서비스 신원, ethos·afo는 사용자 대리로 부른다', async () => {
   received.length = 0
   mode = 'completed'
@@ -304,7 +364,9 @@ test('mentor는 서비스 신원, ethos·afo는 사용자 대리로 부른다', 
     utterance: '질문',
     skill: 'settlement-draft',
   })
-  assert.equal(received[1]?.authorization, `Bearer ${alice.token}`)
+  // **`alice.token`이 아니다.** 그것은 `aud: society`라 afo가 «대상이 다르다»로
+  // 거절한다 — `aud` 축을 가른 뒤로 대리는 상대 이름이 실린 토큰으로 한다.
+  assert.equal(received[1]?.authorization, `Bearer ${alice.delegated('afo.finance.v1')}`)
 
   // 인증 없이는 자문을 열 수 없다 — 대리할 신원이 없다
   const missing = await consult(channelId, null, {
