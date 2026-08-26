@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { config } from './config.js'
 import type { ChannelSummary } from './messaging.js'
 import { getParty, type PartyState } from './party.js'
 import { buildTransitionIntents } from './ui-intent.js'
@@ -114,6 +115,103 @@ const GROUP_NAME: Record<string, string> = {
 }
 
 /**
+ * 그 에이전트가 **아무에게나 열어 둔** 읽기 하나. `C3` 방이 이것으로 채워진다.
+ *
+ * **A2A가 아니다.** ethos의 카드에 있는 skill은 `decision-session` 하나뿐이고
+ * 그것은 사용자 토큰을 요구하는 대화다. 반면 오늘의 질문은 명세가 **유일한 예외로
+ * 연 공개 읽기**다 — *"모든 엔드포인트는 인증 필수이며, 예외는
+ * `GET /v1/community/today`(비로그인 열람 허용)뿐이다"*. 자기 웹앱이 부르는 그
+ * 주소를 같이 부르는 것이므로 계약을 우회하는 것이 아니다.
+ *
+ * **사용자별인 것은 여기 못 들어온다.** afo 자산 현황은 토큰에서 푼 신원으로
+ * 갈리고 그 토큰의 `aud`가 society의 것과 다르다 — 그 축은 설계대로 막는 것이라
+ * 뚫지 않는다.
+ */
+type AgentRead = {
+  path: string
+  /** 방 안에 붙을 제목. **메뉴 이름과 다를 수 있다** — 메뉴는 방을, 이것은 그 안의 조각을 가리킨다 */
+  name: string
+  /** 응답에서 사람이 읽을 한 줄을 꺼낸다. 없으면 `undefined` — 그러면 조각을 내지 않는다 */
+  extract: (body: unknown) => string | undefined
+}
+
+/**
+ * **실측한 모양만 적는다.** ethos 명세 문서는 이 칸을 `question.text`로 적어 두었지만
+ * 실제 응답은 `question.question`이다 — 문서를 믿고 적었으면 화면이 조용히 비었다.
+ */
+const AGENT_READS: Record<string, AgentRead> = {
+  'ethos.decision.v1': {
+    path: '/v1/community/today',
+    name: '오늘의 질문',
+    extract: (body) => {
+      const question = (body as { question?: { question?: unknown } }).question?.question
+      return typeof question === 'string' ? question : undefined
+    },
+  },
+}
+
+/**
+ * **방이 그 조각을 기다리지 않는다.** 에이전트가 죽어 있거나 느리면 조각만 빠지고
+ * 방은 그대로 열린다 — `INFRA-13`이 *"`core`가 없으면 계획이 없다. 그래도 채널은
+ * 열린다"*로 정한 그 자리다. 시한을 짧게 두는 것이 그 약속의 실체다.
+ */
+const READ_TIMEOUT_MS = 2000
+
+/**
+ * 그 조각의 역할 이름. **`C3`는 에이전트 하나짜리 방이라 한 계획에 하나뿐이므로**
+ * 에이전트별로 이름을 가르지 않는다. 제목은 `labels`가 나른다.
+ */
+const AGENT_READ_ROLE = 'agent.read'
+
+/**
+ * 그 에이전트의 오리진. `AGENT_ENDPOINTS`는 A2A 주소(`…/a2a`)를 들고 있고
+ * 공개 읽기는 같은 오리진의 다른 경로에 있다 — 카드의 `url`이 «오리진 + /a2a»라
+ * 셋 다 그렇다.
+ *
+ * **A2A를 다른 호스트에 두는 에이전트가 생기면 여기가 틀린다.** 그때는 조용히
+ * 틀리지 않는다 — 부르지 못해 조각이 빠지고, 방은 열린 채로 남는다.
+ */
+const agentOrigin = (ansName: string): string | undefined => {
+  const endpoint = config.agentEndpoints[ansName]
+  if (endpoint === undefined) return undefined
+  try {
+    return new URL(endpoint).origin
+  } catch {
+    return undefined
+  }
+}
+
+/** 그 방의 에이전트에게서 한 줄을 읽어 온다. 못 읽으면 `null` — **오류가 아니다** */
+const readAgentSurface = async (
+  channel: ChannelSummary,
+): Promise<{ name: string; text: string } | null> => {
+  if (channel.kind !== 'C3') return null
+  // `C3`는 에이전트 하나짜리 방이다. 둘 이상이면 어느 쪽 표면인지 정해지지 않으므로 내지 않는다
+  if (channel.agents.length !== 1) return null
+  const ansName = channel.agents[0]?.ansName
+  if (typeof ansName !== 'string') return null
+
+  const read = AGENT_READS[ansName]
+  const origin = agentOrigin(ansName)
+  if (read === undefined || origin === undefined) return null
+
+  try {
+    const response = await fetch(`${origin}${read.path}`, {
+      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+    })
+    // **404는 «오늘 것이 아직 없다»이지 고장이 아니다.** ethos 저장소가 그렇게 적어
+    // 두었다 — *"빈 DB에서 정상"*. 둘을 가르지 않고 똑같이 «조각 없음»으로 다룬다
+    if (!response.ok) return null
+    const text = read.extract(await response.json())
+    if (text === undefined || text.trim().length === 0) return null
+    return { name: read.name, text }
+  } catch {
+    // 시한 초과·연결 거부·JSON 아님 — 전부 «조각 없음»이다
+    return null
+  }
+}
+
+/**
  * 그 방의 이름 — **메뉴가 쓰는 것과 같은 값이다.**
  *
  * 같은 방이 메뉴에서와 화면에서 다르게 불리면 사용자는 두 방으로 읽는다.
@@ -184,6 +282,21 @@ export const planForChannel = async (
     })
     labels['channel'] = { name: channelName }
   }
+
+  // **그 에이전트가 연 읽기를 한 줄 얹는다.** 못 읽으면 조각이 빠질 뿐 방은 열린다
+  const surface = await readAgentSurface(channel)
+  if (surface !== null) {
+    components.push({
+      role: AGENT_READ_ROLE,
+      contentRef: `artifact://society/channel/${channel.channelId}/agent-read`,
+      // **누구나 읽을 수 있는 것이다.** 사용자별로 갈리는 값이 아니므로 `personal`이
+      // 아니다 — 이 칸이 화면의 취급(가림·공유 가능 여부)을 가른다
+      risk: 'low',
+      privacy: 'public',
+    })
+    labels[AGENT_READ_ROLE] = { name: surface.name, summary: surface.text }
+  }
+
   let requiresConfirmation = false
 
   // **`semanticRole`별로 묶는다.** 위험도가 그 단위로 갈리기 때문이다 —
