@@ -108,7 +108,11 @@ export const decodeEnvelope = (text: string): Envelope | null => {
  * `022_role_label.sql`이 같은 자리에서 내린 판단 그대로다:
  * *"없는 라벨을 지어내는 것보다 낫다."*
  */
-const menuEnvelope = (channels: ChannelSummary[], id: string): Envelope => ({
+const menuEnvelope = (
+  channels: ChannelSummary[],
+  id: string,
+  selected?: string | undefined,
+): Envelope => ({
   id,
   type: 'slime.channel.list',
   source: 'hub.society',
@@ -121,6 +125,14 @@ const menuEnvelope = (channels: ChannelSummary[], id: string): Envelope => ({
         ...(label === undefined ? {} : { label }),
       }
     }),
+    // **고른 칸을 표시하는 것은 우리 몫이다.** `MenuShell`이 이 값으로
+    // `aria-selected`와 `aria-current`를 붙인다(slime `MenuShellTest`가 단정한다).
+    // 안 보내면 `role="tablist"`에 **현재 탭이 영영 없다** — 보이는 것과 달리
+    // 화면 읽기에는 아무것도 골라지지 않은 상태다.
+    //
+    // **연결이 고른 것이지 사람이 고른 것이 아니다.** 같은 사람의 다른 기기는
+    // 다른 칸을 보고 있을 수 있으므로 `connection`에서 온다.
+    ...(selected === undefined ? {} : { selected }),
   },
 })
 
@@ -393,6 +405,11 @@ export const attachHub = (app: FastifyInstance): void => {
 
               // **계획을 메시지보다 먼저 보낸다.** 렌더러는 계획이 와야 그리고 메시지는
               // 그 위에 얹힌다 — 순서가 뒤집히면 화면이 한 번 비었다가 채워진다
+              // **메뉴를 다시 보낸다.** 메뉴는 계획과 따로 그려지므로(renderer
+              // `renderMenu`) 계획만 보내면 **고른 칸에 표시가 붙지 않는다.**
+              // 목록 자체도 그 사이 달라졌을 수 있다 — 같은 봉투로 함께 해결된다.
+              push(menuEnvelope(await myChannels(), nextId('menu'), channelId))
+
               await pushPlanTo(connection, channelId)
 
               // **끊겼다 붙은 자리부터 준다.** `after`가 없으면 처음부터다 —

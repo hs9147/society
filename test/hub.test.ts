@@ -155,6 +155,24 @@ test('메뉴가 내 채널만 담는다 — participantId를 받지 않는다', 
   client.close()
 })
 
+test('고르면 메뉴가 그 칸을 표시한다 — 첫 목록에는 선택이 없다', async () => {
+  const channelId = await openChannelFor(alice)
+
+  const client = await connect(alice.token)
+  const first = await client.next('slime.channel.list')
+  // **파티 미선택이 기본이다.** 처음부터 하나가 골라져 있으면 사용자가 고른
+  // 적 없는 방이 열린 것이 된다.
+  assert.equal(dataOf(first)['selected'], undefined, '첫 목록에 선택이 있다')
+
+  client.send(outgoing('slime.channel.select', { channelId }))
+  const again = await client.next('slime.channel.list')
+
+  // slime `MenuShell`이 이 값으로 aria-selected·aria-current를 붙인다.
+  // 안 보내면 role="tablist"에 현재 탭이 영영 없다 — 브라우저 검증에서 잡혔다.
+  assert.equal(dataOf(again)['selected'], channelId)
+  client.close()
+})
+
 // ── ③ 끊었다 붙어도 남아 있다 ─────────────────────────────────────────
 
 test('재접속하면 주고받은 것이 그대로 있다', async () => {
