@@ -149,6 +149,15 @@ const openDefaultChannels = async (client: PoolClient, personId: string): Promis
     await joinChannel(channelId, 'person', personId, client)
     await joinChannel(channelId, 'agent', agent.id, client)
   }
+
+  // **길드 방은 만들지 않고 들어간다.** 하나뿐이고 모두가 있는 방이라
+  // (`027_guild_channel.sql`), 사람마다 열면 그것은 모집단이 아니라 개인 서랍이다.
+  // 없으면 넘어간다 — 마이그레이션이 아직 안 돈 배포에서도 등록은 되어야 한다
+  const { rows: guild } = await client.query<{ id: string }>(
+    "select id from channel where kind = 'C4' limit 1",
+  )
+  const guildChannel = guild[0]
+  if (guildChannel !== undefined) await joinChannel(guildChannel.id, 'person', personId, client)
 }
 
 /**

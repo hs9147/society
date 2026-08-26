@@ -241,7 +241,10 @@ export const listMyChannels = async (participantRef: string): Promise<ChannelSum
     sole_member_name: string | null
   }>(
     `select c.id, c.kind, c.party_id,
-            (select pt.title from party pt where pt.id = c.party_id) as title,
+            -- 방 자신의 이름이 먼저다. 종전에는 party.title이 유일한 이름 원천이라
+            -- 파티 없는 방(C4)은 이름을 못 냈다. 파티 방의 이름은 그대로 파티가
+            -- 정한다 - 그쪽이 이름을 바꾸면 방 이름도 따라간다
+            coalesce(c.title, (select pt.title from party pt where pt.id = c.party_id)) as title,
             (select max(p.display_name)
                from party_role r
                join participant p on p.id::text = r.filled_by
