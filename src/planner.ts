@@ -182,6 +182,9 @@ const READ_TIMEOUT_MS = 2000
  */
 const AGENT_READ_ROLE = 'agent.read'
 
+/** 들인 화면 조각. 여럿이면 뒤에 번호가 붙는다 */
+const AGENT_EMBED_ROLE = 'agent.embed'
+
 /** 상대가 요청한 입력이 놓이는 자리 */
 const AGENT_INPUT_ROLE = 'agent.input'
 /** 그 입력을 보내는 행동. **화면이 실행한다** — 상대의 자격이 필요하다 */
@@ -222,8 +225,12 @@ const readAgentSurface = async (
   personal: boolean
   /** 그 에이전트가 받아야 답할 수 있다고 말한 것(규격 §3.1 `need`) */
   need?: { name: string; hint?: string }
-  /** 방에 들일 그 에이전트의 화면 조각. 대리 토큰이 조각(`#`)으로 붙는다 */
-  embed?: { url: string; height?: number }
+  /**
+   * 방에 들일 그 에이전트의 화면 **조각들**. 대리 토큰이 조각(`#`)으로 붙는다.
+   *
+   * **프레임이 거부되는 것은 여기 오지 않는다** — `readCard`가 미리 보고 걸렀다.
+   */
+  embeds: { url: string; height?: number; name?: string }[]
 } | null> => {
   if (channel.kind !== 'C3') return null
   // `C3`는 에이전트 하나짜리 방이다. 둘 이상이면 어느 쪽 표면인지 정해지지 않으므로 내지 않는다
@@ -282,27 +289,32 @@ const readAgentSurface = async (
         //
         // 우리 주소를 모르면(설정이 없으면) 아무것도 들이지 않는다. 모르면 거부한다.
         const mine = config.publicOrigin
-        const embed =
-          card.embed !== null &&
-          card.publicOrigin !== null &&
-          mine !== undefined &&
-          card.publicOrigin !== mine
-            ? {
-                // **토큰을 조각으로 붙인다.** 조각은 서버로 전송되지 않아 접근
-                // 로그·리퍼러에 남지 않는다 — Hub가 질의 문자열을 거부한 것과 같은 판단
-                url: `${card.publicOrigin}${card.embed.path}${
-                  delegatedToken === undefined ? '' : `#token=${encodeURIComponent(delegatedToken)}`
-                }`,
-                ...(card.embed.height === undefined ? {} : { height: card.embed.height }),
-              }
-            : undefined
+        const origin = card.publicOrigin
+        const embeds =
+          origin === null || mine === undefined || origin === mine
+            ? []
+            : card.embed
+                // **프레임이 거부되는 것은 내지 않는다.** 브라우저가 막으면 빈 칸만
+                // 남고, 빈 칸은 아무것도 말하지 않는다 — 다른 칸으로 내려갈 자리다
+                .filter((part) => part.frameable)
+                .map((part) => ({
+                  // **토큰을 조각으로 붙인다.** 조각은 서버로 전송되지 않아 접근
+                  // 로그·리퍼러에 남지 않는다 — Hub가 질의 문자열을 거부한 것과 같은 판단
+                  url: `${origin}${part.path}${
+                    delegatedToken === undefined
+                      ? ''
+                      : `#token=${encodeURIComponent(delegatedToken)}`
+                  }`,
+                  ...(part.height === undefined ? {} : { height: part.height }),
+                  ...(part.name === undefined ? {} : { name: part.name }),
+                }))
 
         return {
           name: surface.title,
           text: surface.text,
           personal: card.surfaceAuth === 'delegated',
           ...(need === undefined ? {} : { need }),
-          ...(embed === undefined ? {} : { embed }),
+          embeds,
         }
       }
     }
@@ -316,7 +328,7 @@ const readAgentSurface = async (
   const text = read.extract(body)
   if (text === undefined || text.trim().length === 0) return null
   // 표 대비책은 공개 읽기만 담는다 — 그렇게 못박아 두었다
-  return { name: read.name, text, personal: false }
+  return { name: read.name, text, personal: false, embeds: [] }
 }
 
 /**
@@ -425,11 +437,28 @@ export const planForChannel = async (
       // 자산을 `public`으로 적으면 화면이 그렇게 다룬다
       risk: 'low',
       privacy: surface.personal ? 'personal' : 'public',
-      // **«들일 수 있다»만 말한다.** 실제로 들일지는 계획기가 정한다 — 워치·글래스에
-      // 웹페이지를 띄우면 화면이 통째로 어긋나고, 그 판단은 표면을 아는 곳의 것이다
-      ...(surface.embed === undefined ? {} : { embed: surface.embed }),
     })
     labels[AGENT_READ_ROLE] = { name: surface.name, summary: surface.text }
+
+    // **조각마다 제안 하나씩.** 여럿을 한 조각에 합치지 않는다 — 조각이 곧 읽는
+    // 사람이 지나가는 단위이고(`Alt+↓`), 합치면 «둘 중 무엇을 보는 중인지»가
+    // 흐려진다. **그래서 slime 계약은 «조각 하나에 프레임 하나»로 그대로다** —
+    // 다수는 여기서 풀린다.
+    surface.embeds.forEach((part, index) => {
+      const role = `${AGENT_EMBED_ROLE}.${index}`
+      components.push({
+        role,
+        contentRef: `artifact://society/channel/${channel.channelId}/agent-embed/${index}`,
+        risk: 'low',
+        privacy: surface.personal ? 'personal' : 'public',
+        // **«들일 수 있다»만 말한다.** 실제로 들일지는 계획기가 정한다 —
+        // 워치·글래스에 웹페이지를 띄우면 화면이 통째로 어긋난다
+        embed: part,
+      })
+      // **이름이 없으면 표면의 제목을 쓴다.** 조각이 하나뿐일 때는 그것이 자연스럽고,
+      // 여럿이면 카드가 이름을 붙여야 «어느 것인지»가 화면에 남는다
+      labels[role] = { name: part.name ?? surface.name }
+    })
 
     // **상대가 «이것을 받아야 답한다»고 말했으면 입력칸을 낸다**(규격 §3.1 `need`).
     // 그 판단은 상대의 것이다 — society는 «무엇이 필요한가»를 옮길 뿐 언제

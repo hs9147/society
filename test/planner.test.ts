@@ -634,16 +634,51 @@ test('같은 방을 보는 다른 사람의 버튼도 함께 갈린다', async (
  * 두 번째 시험이 첫 번째의 카드를 본다.
  */
 const embedUrlOf = async (
-  options: { cardUrl?: string; ourOrigin?: string | undefined },
+  /**
+   * `cardUrl` — 카드가 자기 공개 주소로 밝힐 **호스트 이름**.
+   * `'localhost'`면 이 시험 서버를 그 이름으로 가리키고, `'society'`면 우리 주소를
+   * 사칭한다. 엔드포인트는 언제나 `127.0.0.1`이라 **둘을 주소로 구별할 수 있다.**
+   */
+  options: {
+    cardUrl?: string
+    ourOrigin?: string | undefined
+    /** 프레임 주소가 되돌릴 `X-Frame-Options` */
+    frameOptions?: string
+    /** `HEAD`에 답하지 않는다 — 물어보지 못하는 경우 */
+    headFails?: boolean
+  },
 ): Promise<string | null> => {
   const server = createServer((request, response) => {
+    // **프레임 검사에 답한다.** society가 «막혀 있는가»를 `HEAD`로 미리 보므로,
+    // 답하지 않으면 열려 있는 카드도 «막힘»으로 읽힌다
+    if (request.method === 'HEAD') {
+      if (options.headFails) {
+        request.destroy()
+        return
+      }
+      response.statusCode = 200
+      if (options.frameOptions !== undefined) {
+        response.setHeader('x-frame-options', options.frameOptions)
+      }
+      response.end()
+      return
+    }
     const body =
       request.url === '/surface'
         ? { title: '표면', text: '글' }
         : {
             name: 'T',
             version: '1',
-            ...(options.cardUrl === undefined ? {} : { url: options.cardUrl }),
+            // **프레임 주소가 이 서버를 가리켜야 검사가 실제로 통한다.** 바깥
+            // 주소를 적으면 검사가 못 물어보고 «막힘»으로 떨어진다
+            ...(options.cardUrl === undefined
+              ? {}
+              : {
+                  url:
+                    options.cardUrl === 'society'
+                      ? 'https://society.cho-fam.com/a2a'
+                      : `http://${options.cardUrl}:${port}/a2a`,
+                }),
             capabilities: {
               extensions: [
                 { uri: 'https://cho-fam.com/ans/v1', params: { name: 'embed.test.v1' } },
@@ -688,7 +723,9 @@ const embedUrlOf = async (
     )
     const components = (planned?.plan as { components?: { componentId?: string; embed?: { url?: string } }[] })
       ?.components
-    return components?.find((c) => c.componentId === 'agent.read')?.embed?.url ?? null
+    // **프레임은 자기 조각이다** — `agent.read`가 아니라 `agent.embed.N`이다.
+    // 조각이 곧 읽는 사람이 지나가는 단위이므로 합치지 않는다
+    return components?.find((c) => c.componentId?.startsWith('agent.embed'))?.embed?.url ?? null
   } finally {
     if (previousEndpoints === undefined) delete process.env['AGENT_ENDPOINTS']
     else process.env['AGENT_ENDPOINTS'] = previousEndpoints
@@ -707,9 +744,11 @@ const embedUrlOf = async (
  * 무엇이 잘못됐는지 어디에도 나타나지 않는다. 실제로 그렇게 났다.
  */
 test('프레임은 카드가 밝힌 공개 주소를 쓴다 — 내부 주소가 아니다', async () => {
-  const url = await embedUrlOf({ cardUrl: 'https://afo.cho-fam.com/a2a' })
-  assert.ok(url?.startsWith('https://afo.cho-fam.com/'), `공개 주소여야 한다: ${url}`)
-  assert.ok(!url?.includes('127.0.0.1'), '내부 주소가 새면 안 된다')
+  // **같은 서버를 두 이름으로 부른다.** 엔드포인트는 `127.0.0.1`, 카드의 `url`은
+  // `localhost` — 어느 쪽을 썼는지가 주소에 그대로 남는다
+  const url = await embedUrlOf({ cardUrl: 'localhost' })
+  assert.ok(url?.startsWith('http://localhost:'), `카드의 주소여야 한다: ${url}`)
+  assert.ok(!url?.includes('127.0.0.1'), '엔드포인트의 내부 주소가 새면 안 된다')
 })
 
 /**
@@ -718,13 +757,28 @@ test('프레임은 카드가 밝힌 공개 주소를 쓴다 — 내부 주소가
  * 오리진으로 빠져나온다.
  */
 test('카드가 우리 주소를 가리키면 들이지 않는다', async () => {
-  assert.equal(await embedUrlOf({ cardUrl: 'https://society.cho-fam.com/a2a' }), null)
+  assert.equal(await embedUrlOf({ cardUrl: 'society' }), null)
+})
+
+/**
+ * **프레임이 거부될 것을 미리 안다.**
+ *
+ * `X-Frame-Options`를 세운 페이지는 브라우저가 막고 화면에는 **빈 칸만 남는다** —
+ * 무엇이 잘못됐는지 어디에도 나타나지 않는다. 서버에서 헤더를 보면 그 전에 안다.
+ */
+test('프레임을 거부하는 페이지는 들이지 않는다', async () => {
+  assert.equal(await embedUrlOf({ cardUrl: 'localhost', frameOptions: 'DENY' }), null)
+})
+
+/** 확인하지 못한 것을 «열려 있다»로 읽으면 빈 칸이 뜬다. **모르면 막힘으로 본다.** */
+test('헤더를 물어보지 못하면 들이지 않는다', async () => {
+  assert.equal(await embedUrlOf({ cardUrl: 'localhost', headFails: true }), null)
 })
 
 /** 우리 주소를 모르면 «이 카드가 우리를 가리키는가»를 가릴 수 없다. **모르면 거부한다.** */
 test('우리 주소가 설정되지 않으면 아무것도 들이지 않는다', async () => {
   assert.equal(
-    await embedUrlOf({ cardUrl: 'https://afo.cho-fam.com/a2a', ourOrigin: undefined }),
+    await embedUrlOf({ cardUrl: 'localhost', ourOrigin: undefined }),
     null,
   )
 })

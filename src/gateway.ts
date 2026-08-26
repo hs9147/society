@@ -458,7 +458,17 @@ type Card = {
    * **경로다.** `surfacePath`와 같은 규칙 — 절대 URL은 거부한다. 카드가 society를
    * 다른 호스트로 보내지 못하게 하는 그 규칙이 여기서도 값을 한다.
    */
-  embed: { path: string; height?: number } | null
+  /**
+   * 방에 들일 그 에이전트의 화면 **조각들**(규격 §3.1 `embed`).
+   *
+   * **여럿일 수 있다.** 한 방에 입력 자리와 출력 자리가 따로 필요할 수 있고, 그것을
+   * 하나로 합치면 «둘 중 무엇을 보는 중인지»가 흐려진다. **slime 계약은 그대로다** —
+   * society가 조각마다 제안 하나씩을 내므로 «조각 하나에 프레임 하나»가 유지되고,
+   * 조각 단위 브라우징도 그대로 걸린다.
+   *
+   * `frameable`은 **미리 본 결과**다. 아래 참조.
+   */
+  embed: { path: string; height?: number; name?: string; frameable: boolean }[]
   /**
    * 카드가 밝힌 **공개 주소의 오리진**. 없으면 `null`.
    *
@@ -484,7 +494,7 @@ export const readCard = async (endpoint: string): Promise<Card> => {
   const url = new URL('/.well-known/agent-card.json', endpoint).toString()
   const card = await fetch(url)
     .then(async (response) => {
-      if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: null, publicOrigin: null }
+      if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: [], publicOrigin: null }
       const body = (await response.json()) as {
         name?: string
         version?: string
@@ -496,7 +506,7 @@ export const readCard = async (endpoint: string): Promise<Card> => {
               name?: string
               path?: string
               auth?: string
-              embed?: { path?: unknown; height?: unknown }
+              embed?: unknown
             }
           }[]
         }
@@ -524,15 +534,29 @@ export const readCard = async (endpoint: string): Promise<Card> => {
             return null
           }
         })(),
-        embed: (() => {
-          const declared = surface?.params?.embed
-          const path = declared?.path
+        // **하나로 적어도 받는다.** 규격은 배열로 적지만 카드를 고치는 것은 상대의
+        // 일이라, 옛 모양이 오면 한 칸짜리 배열로 읽는다 — 받는 쪽이 너그러운 편이
+        // «규격을 고쳤더니 남의 카드가 깨졌다»보다 낫다
+        embed: (Array.isArray(surface?.params?.embed)
+          ? surface.params.embed
+          : surface?.params?.embed === undefined
+            ? []
+            : [surface.params.embed]
+        ).flatMap((raw) => {
+          const declared = raw as { path?: unknown; height?: unknown; name?: unknown }
           // **`/`로 시작하는 경로만.** 절대 URL이면 카드가 프레임의 목적지를
           // 정하게 되고, 그러면 사용자의 자격이 실린 프레임이 아무 데나 열린다
-          if (typeof path !== 'string' || !path.startsWith('/')) return null
-          const height = typeof declared?.height === 'number' ? declared.height : undefined
-          return { path, ...(height === undefined ? {} : { height }) }
-        })(),
+          if (typeof declared.path !== 'string' || !declared.path.startsWith('/')) return []
+          return [
+            {
+              path: declared.path,
+              ...(typeof declared.height === 'number' ? { height: declared.height } : {}),
+              ...(typeof declared.name === 'string' ? { name: declared.name } : {}),
+              // 카드를 읽는 시점에는 모른다 — 아래에서 채운다
+              frameable: true,
+            },
+          ]
+        }),
         surfaceAuth: (surface?.params?.auth === undefined
           ? 'public'
           : surface.params.auth === 'delegated'
@@ -540,14 +564,59 @@ export const readCard = async (endpoint: string): Promise<Card> => {
             : 'unknown') as Card['surfaceAuth'],
       }
     })
-    .catch(() => ({ id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: null, publicOrigin: null }))
+    .catch(() => ({ id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: [], publicOrigin: null }))
 
   // **못 읽은 것을 캐시하지 않는다.** 카드가 잠깐 안 열렸다고 그 값을 기억하면
   // 프로세스가 살아 있는 내내 `agentId`·`agentVersion`이 `null`로 남고, 그 자문의
   // 지표는 terra 규격상 절대 통과하지 못한다(둘 다 nullable이 아니다).
+  // **프레임이 거부될지 미리 본다.** 브라우저가 막으면 화면에 **빈 칸만 남고**,
+  // 무엇이 잘못됐는지 어디에도 나타나지 않는다 — 오늘 그 실패를 한 번 겪었다.
+  // 서버에서 헤더를 보면 그 전에 안다.
+  //
+  // **카드와 함께 캐시된다.** 방을 열 때마다 묻지 않는다.
+  if (card.embed.length > 0 && card.publicOrigin !== null) {
+    await Promise.all(
+      card.embed.map(async (part) => {
+        part.frameable = await framable(`${card.publicOrigin}${part.path}`)
+      }),
+    )
+  }
+
   if (card.id !== null || card.version !== null) cards.set(endpoint, card)
   return card
 }
+
+/**
+ * 그 주소를 프레임에 넣을 수 있는가.
+ *
+ * **`X-Frame-Options`와 `frame-ancestors`가 막는다.** 계열 밖 에이전트는 대개 막아
+ * 두고 **그것이 정상적인 보안 설정**이다 — 우리가 그것을 뚫을 수도 없고 뚫어서도
+ * 안 된다. 알아보고 다른 칸으로 내려가는 것이 맞다.
+ *
+ * **못 물어보면 «막힌 것»으로 본다.** 확인하지 못한 것을 «열려 있다»로 읽으면
+ * 빈 칸이 뜨고, 빈 칸은 아무것도 말하지 않는다.
+ */
+const framable = async (url: string): Promise<boolean> => {
+  try {
+    const response = await fetch(url, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(FRAME_PROBE_TIMEOUT_MS),
+    })
+    if (!response.ok) return false
+    const xfo = response.headers.get('x-frame-options')?.toLowerCase() ?? ''
+    if (xfo.includes('deny') || xfo.includes('sameorigin')) return false
+    const csp = response.headers.get('content-security-policy')?.toLowerCase() ?? ''
+    // `frame-ancestors`가 있으면 우리를 허용했는지 알 수 없다 — 목록을 해석하지
+    // 않고 «막혔다»로 본다. 허용됐는데 안 들이는 대가가, 막혔는데 들이는 대가보다 작다
+    if (csp.includes('frame-ancestors')) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 프레임 확인은 계획을 막지 않는다 — 짧게 묻고 모르면 «막힘»으로 둔다 */
+const FRAME_PROBE_TIMEOUT_MS = 2_000
 
 /** 발급자를 바꿔 가며 도는 테스트를 위해 비운다 */
 export const forgetCards = (): void => cards.clear()
