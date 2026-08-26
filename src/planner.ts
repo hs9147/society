@@ -139,6 +139,9 @@ type AgentRead = {
 /**
  * **실측한 모양만 적는다.** ethos 명세 문서는 이 칸을 `question.text`로 적어 두었지만
  * 실제 응답은 `question.question`이다 — 문서를 믿고 적었으면 화면이 조용히 비었다.
+ *
+ * **mentor는 여기서 빠졌다** — 카드로 선언했으므로 이 표가 알 필요가 없다.
+ * 선언한 에이전트가 늘수록 이 표는 줄고, **비면 지운다.**
  */
 const AGENT_READS: Record<string, AgentRead> = {
   'ethos.decision.v1': {
@@ -147,24 +150,6 @@ const AGENT_READS: Record<string, AgentRead> = {
     extract: (body) => {
       const question = (body as { question?: { question?: unknown } }).question?.question
       return typeof question === 'string' ? question : undefined
-    },
-  },
-  /**
-   * **`/knowledge/current`가 아니라 `spotlight`다.** 전자는 발행된 지식 **그래프
-   * 전체**(`{nodes, edges}`)라 방 안에 한 줄로 낼 것이 아니고, 후자는 **큐레이터가
-   * 쓴 `headline`**을 주는 홈 표면이다 — mentor 자신이 *"The home surface"*라 적었다.
-   *
-   * **빈 배열이 정상이다.** 슬롯이 없거나, 그 슬롯이 가리키는 노드가 발행 그래프에서
-   * 빠지면 조용히 사라진다 — mentor가 *"not a failure to report to a reader"*로
-   * 정해 둔 자리이고, 여기서도 조각 없음으로 같게 다룬다.
-   */
-  'mentor.knowledge.v1': {
-    path: '/api/v1/spotlight',
-    name: '오늘의 지식',
-    extract: (body) => {
-      if (!Array.isArray(body)) return undefined
-      const first = body[0] as { headline?: unknown } | undefined
-      return typeof first?.headline === 'string' ? first.headline : undefined
     },
   },
 }
