@@ -646,6 +646,8 @@ const embedUrlOf = async (
     frameOptions?: string
     /** `HEAD`에 답하지 않는다 — 물어보지 못하는 경우 */
     headFails?: boolean
+    /** `HEAD`에 이 상태로 답한다. `405`면 `GET`으로 다시 물어야 한다 */
+    headStatus?: number
   },
 ): Promise<string | null> => {
   const server = createServer((request, response) => {
@@ -656,7 +658,7 @@ const embedUrlOf = async (
         request.destroy()
         return
       }
-      response.statusCode = 200
+      response.statusCode = options.headStatus ?? 200
       if (options.frameOptions !== undefined) {
         response.setHeader('x-frame-options', options.frameOptions)
       }
@@ -768,6 +770,17 @@ test('카드가 우리 주소를 가리키면 들이지 않는다', async () => 
  */
 test('프레임을 거부하는 페이지는 들이지 않는다', async () => {
   assert.equal(await embedUrlOf({ cardUrl: 'localhost', frameOptions: 'DENY' }), null)
+})
+
+/**
+ * **`HEAD`를 안 받는 서버가 흔하다.**
+ *
+ * 실제로 afo가 `405`를 냈고, 그것을 «막혔다»로 읽어 **막은 적 없는 화면이 방에 안
+ * 떴다.** 거절이면 `GET`으로 다시 묻는다 — 헤더를 보는 것이 목적이다.
+ */
+test('HEAD 를 거절하면 GET 으로 다시 묻는다', async () => {
+  const url = await embedUrlOf({ cardUrl: 'localhost', headStatus: 405 })
+  assert.ok(url?.startsWith('http://localhost:'), `들여야 한다: ${url}`)
 })
 
 /** 확인하지 못한 것을 «열려 있다»로 읽으면 빈 칸이 뜬다. **모르면 막힘으로 본다.** */

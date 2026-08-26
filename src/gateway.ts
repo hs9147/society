@@ -598,10 +598,16 @@ export const readCard = async (endpoint: string): Promise<Card> => {
  */
 const framable = async (url: string): Promise<boolean> => {
   try {
-    const response = await fetch(url, {
+    // **`HEAD`를 안 받는 서버가 흔하다.** 실제로 afo가 `405`를 냈고, 그것을
+    // «막혔다»로 읽어 **막은 적 없는 화면이 방에 안 떴다.** 거절이면 `GET`으로
+    // 다시 묻는다 — 헤더를 보는 것이 목적이지 본문이 필요한 것이 아니다.
+    let response = await fetch(url, {
       method: 'HEAD',
       signal: AbortSignal.timeout(FRAME_PROBE_TIMEOUT_MS),
     })
+    if (response.status === 405 || response.status === 501) {
+      response = await fetch(url, { signal: AbortSignal.timeout(FRAME_PROBE_TIMEOUT_MS) })
+    }
     if (!response.ok) return false
     const xfo = response.headers.get('x-frame-options')?.toLowerCase() ?? ''
     if (xfo.includes('deny') || xfo.includes('sameorigin')) return false
