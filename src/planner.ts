@@ -460,15 +460,30 @@ export const planForChannel = async (
         // «프레임이 없으면 그림»으로 내려간다
         ...(part.image === undefined ? { embed: part } : { image: part.image }),
       })
-      // **이름이 없으면 표면의 제목을 쓴다.** 조각이 하나뿐일 때는 그것이 자연스럽고,
-      // 여럿이면 카드가 이름을 붙여야 «어느 것인지»가 화면에 남는다
-      labels[role] = { name: part.name ?? surface.name }
+      // **제목은 «어느 사이트인가»다.** 조각 안에 그 화면 자신의 제목이 이미
+      // 있으므로, 카드에 같은 말을 또 적으면 **한 화면에 같은 제목이 둘** 뜬다 —
+      // 실측으로 그렇게 났다.
+      //
+      // 카드가 답해야 하는 것은 «이 안이 무엇인가»가 아니라 **«이것이 누구의
+      // 화면인가»**다. 그것은 안에서 알 수 없다.
+      //
+      // 조각이 여럿일 때만 이름을 덧붙인다 — 그때는 주소만으로 갈리지 않는다.
+      const site = new URL(part.url).host
+      labels[role] = {
+        name: surface.embeds.length > 1 && part.name !== undefined
+          ? `${site} · ${part.name}`
+          : site,
+      }
     })
 
     // **상대가 «이것을 받아야 답한다»고 말했으면 입력칸을 낸다**(규격 §3.1 `need`).
     // 그 판단은 상대의 것이다 — society는 «무엇이 필요한가»를 옮길 뿐 언제
     // 필요한지 짐작하지 않는다.
-    if (surface.need !== undefined) {
+    // **실제 화면이 있으면 자체 카드를 내지 않는다.** 사다리의 칸은 **대안이지
+    // 겹치는 것이 아니다** — 프레임 안에 이미 그 입력이 있는데 society가 같은
+    // 입력을 또 그리면 **같은 일을 하는 곳이 둘**이 되고, 어느 쪽에 넣은 것이
+    // 저장되는지 사람이 알 수 없다. 실측으로 그렇게 났다.
+    if (surface.need !== undefined && surface.embeds.length === 0) {
       components.push({
         role: AGENT_INPUT_ROLE,
         contentRef: `artifact://society/channel/${channel.channelId}/agent-input`,

@@ -633,7 +633,7 @@ test('같은 방을 보는 다른 사람의 버튼도 함께 갈린다', async (
  * **카드 캐시를 매번 비운다** — 같은 엔드포인트로 다른 카드를 세우므로, 안 비우면
  * 두 번째 시험이 첫 번째의 카드를 본다.
  */
-const embedUrlOf = async (
+const planWith = async (
   /**
    * `cardUrl` — 카드가 자기 공개 주소로 밝힐 **호스트 이름**.
    * `'localhost'`면 이 시험 서버를 그 이름으로 가리키고, `'society'`면 우리 주소를
@@ -648,8 +648,14 @@ const embedUrlOf = async (
     headFails?: boolean
     /** `HEAD`에 이 상태로 답한다. `405`면 `GET`으로 다시 물어야 한다 */
     headStatus?: number
+    /** 표면이 `need`를 함께 낸다 */
+    need?: boolean
+    /** 조각의 이름. 주면 조각을 하나 선언한다 */
+    embedName?: string
+    /** 조각을 아예 선언하지 않는다 */
+    noEmbed?: boolean
   },
-): Promise<string | null> => {
+): Promise<unknown> => {
   const server = createServer((request, response) => {
     // **프레임 검사에 답한다.** society가 «막혀 있는가»를 `HEAD`로 미리 보므로,
     // 답하지 않으면 열려 있는 카드도 «막힘»으로 읽힌다
@@ -667,7 +673,13 @@ const embedUrlOf = async (
     }
     const body =
       request.url === '/surface'
-        ? { title: '표면', text: '글' }
+        ? {
+            title: '표면',
+            text: '글',
+            ...(options.need === true
+              ? { need: { kind: 'text', name: '입력', hint: '설명' } }
+              : {}),
+          }
         : {
             name: 'T',
             version: '1',
@@ -686,7 +698,22 @@ const embedUrlOf = async (
                 { uri: 'https://cho-fam.com/ans/v1', params: { name: 'embed.test.v1' } },
                 {
                   uri: 'https://cho-fam.com/channel-surface/v1',
-                  params: { path: '/surface', auth: 'delegated', embed: { path: '/e' } },
+                  params: {
+                    path: '/surface',
+                    auth: 'delegated',
+                    ...(options.noEmbed === true || (options.need === true && options.embedName === undefined)
+                      ? {}
+                      : {
+                          embed: [
+                            {
+                              path: '/e',
+                              ...(options.embedName === undefined
+                                ? {}
+                                : { name: options.embedName }),
+                            },
+                          ],
+                        }),
+                  },
                 },
               ],
             },
@@ -723,11 +750,7 @@ const embedUrlOf = async (
       undefined,
       'TOK',
     )
-    const components = (planned?.plan as { components?: { componentId?: string; embed?: { url?: string } }[] })
-      ?.components
-    // **프레임은 자기 조각이다** — `agent.read`가 아니라 `agent.embed.N`이다.
-    // 조각이 곧 읽는 사람이 지나가는 단위이므로 합치지 않는다
-    return components?.find((c) => c.componentId?.startsWith('agent.embed'))?.embed?.url ?? null
+    return planned?.plan ?? null
   } finally {
     if (previousEndpoints === undefined) delete process.env['AGENT_ENDPOINTS']
     else process.env['AGENT_ENDPOINTS'] = previousEndpoints
@@ -760,6 +783,57 @@ test('프레임은 카드가 밝힌 공개 주소를 쓴다 — 내부 주소가
  */
 test('카드가 우리 주소를 가리키면 들이지 않는다', async () => {
   assert.equal(await embedUrlOf({ cardUrl: 'society' }), null)
+})
+
+/**
+ * 그 방 계획의 프레임 주소. 없으면 `null`.
+ *
+ * **프레임은 자기 조각이다** — `agent.read`가 아니라 `agent.embed.N`이다.
+ */
+const embedUrlOf = async (
+  options: Parameters<typeof planWith>[0],
+): Promise<string | null> => {
+  const plan = await planWith(options)
+  const components = (plan as { components?: { componentId?: string; embed?: { url?: string } }[] })
+    ?.components
+  return components?.find((c) => c.componentId?.startsWith('agent.embed'))?.embed?.url ?? null
+}
+
+/** 그 방 계획의 `[조각 id, 사람이 읽는 이름]` 목록 */
+const componentNames = async (
+  options: Parameters<typeof planWith>[0],
+): Promise<[string, string][]> => {
+  const plan = await planWith(options)
+  const components = (plan as { components?: { componentId?: string; accessibility?: { name?: string } }[] })
+    ?.components
+  return (components ?? []).map((c) => [c.componentId ?? '', c.accessibility?.name ?? ''])
+}
+
+/**
+ * **한 화면에 같은 제목이 둘 뜨지 않는다.**
+ *
+ * 조각 안에 그 화면 자신의 제목이 이미 있다. 카드가 답해야 하는 것은 «이 안이
+ * 무엇인가»가 아니라 **«이것이 누구의 화면인가»**이고, 그것은 안에서 알 수 없다.
+ */
+test('프레임 카드의 제목은 사이트 주소다 — 안의 제목을 되풀이하지 않는다', async () => {
+  const names = await componentNames({ cardUrl: 'localhost', embedName: '가계부 스냅샷' })
+  const embed = names.find(([id]) => id.startsWith('agent.embed'))
+  assert.ok(embed?.[1]?.startsWith('localhost:'), `사이트 주소여야 한다: ${embed?.[1]}`)
+})
+
+/**
+ * **사다리의 칸은 대안이지 겹치는 것이 아니다.**
+ *
+ * 프레임 안에 이미 그 입력이 있는데 society가 같은 입력을 또 그리면 **같은 일을
+ * 하는 곳이 둘**이 되고, 어느 쪽에 넣은 것이 저장되는지 사람이 알 수 없다.
+ */
+test('실제 화면이 있으면 자체 입력 카드를 내지 않는다', async () => {
+  const withEmbed = await componentNames({ cardUrl: 'localhost', need: true, embedName: '입력' })
+  assert.equal(withEmbed.some(([id]) => id.startsWith('agent.input')), false)
+
+  // 화면이 없으면 그 칸으로 내려간다 — 자체 카드가 그때의 자리다
+  const withoutEmbed = await componentNames({ cardUrl: 'localhost', need: true })
+  assert.equal(withoutEmbed.some(([id]) => id.startsWith('agent.input')), true)
 })
 
 /**
