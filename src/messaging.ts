@@ -5,7 +5,11 @@ import { DomainError } from './errors.js'
 import { enqueue } from './outbox.js'
 import { pid } from './pseudonym.js'
 
-export type ChannelKind = 'C1' | 'C2' | 'C3' | 'C4'
+/**
+ * `C0`은 **society 자신의 방**이다 — 여기서 파티가 생기고 사람이 찬다.
+ * `C1`~`C4`보다 앞이라는 뜻으로 0이다(`030_society_channel.sql`).
+ */
+export type ChannelKind = 'C0' | 'C1' | 'C2' | 'C3' | 'C4'
 export type MemberKind = 'person' | 'agent'
 
 /** 파일은 참조·해시만 다룬다. 원본 바이트는 받지도 저장하지도 않는다 (I-2) */

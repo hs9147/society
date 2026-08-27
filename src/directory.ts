@@ -158,6 +158,15 @@ const openDefaultChannels = async (client: PoolClient, personId: string): Promis
   )
   const guildChannel = guild[0]
   if (guildChannel !== undefined) await joinChannel(guildChannel.id, 'person', personId, client)
+
+  // **society 자신의 방도 같다** — 하나뿐이고 모두가 들어간다
+  // (`030_society_channel.sql`). 여기서 파티가 생기고 사람이 차므로,
+  // **등록한 사람이 가장 먼저 들어가야 하는 방**이다.
+  const { rows: home } = await client.query<{ id: string }>(
+    "select id from channel where kind = 'C0' limit 1",
+  )
+  const homeChannel = home[0]
+  if (homeChannel !== undefined) await joinChannel(homeChannel.id, 'person', personId, client)
 }
 
 /**

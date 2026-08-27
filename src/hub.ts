@@ -2,8 +2,8 @@ import type { FastifyInstance } from 'fastify'
 import type { WebSocket } from '@fastify/websocket'
 import { resolveActor } from './auth.js'
 import { DomainError } from './errors.js'
-import { type PartyState, transition } from './party.js'
-import { type DeviceView, labelOf, planForChannel } from './planner.js'
+import { createParty, fillRole, setPartyTitle, transition } from './party.js'
+import { type ChannelAction, type DeviceView, labelOf, planForChannel } from './planner.js'
 import {
   type ChannelSummary,
   type Message,
@@ -108,6 +108,55 @@ export const decodeEnvelope = (text: string): Envelope | null => {
  * `022_role_label.sql`이 같은 자리에서 내린 판단 그대로다:
  * *"없는 라벨을 지어내는 것보다 낫다."*
  */
+/**
+ * society 자신의 방(`C0`)이 낸 행동을 실행한다.
+ *
+ * **전이가 아닌 것만 온다** — 전이는 그 파티 방의 일이고 경로가 따로 있다.
+ *
+ * **낸 쪽이 정한 것만 실행한다.** `partyId`·`roleKey`가 봉투가 아니라 계획을
+ * 낼 때의 표에서 온다 — 봉투에서 받으면 화면에 그린 적 없는 파티에도 들어갈 수
+ * 있고, 그러면 «화면에 없는 행동은 실행하지 않는다»가 반쪽이 된다.
+ */
+const runRoomAction = async (
+  action: ChannelAction,
+  participantId: string,
+  data: Record<string, unknown>,
+): Promise<void> => {
+  if (action.kind === 'party.create') {
+    // **이름은 작성 칸에서 온다.** 그 값만은 봉투로 올 수밖에 없다 — 사람이
+    // 방금 적은 것이라 계획을 낼 때는 없던 값이다.
+    const title = typeof data['value'] === 'string' ? data['value'].trim() : ''
+    if (title === '') throw new DomainError('파티 이름을 적어 주세요', 400)
+
+    // **역할 하나로 연다.** 만든 사람이 그 자리에 들어가고, 나머지는 그 파티
+    // 방에서 늘린다 — 여는 자리에서 역할 구성까지 받으면 이 칸 하나에 여러
+    // 뜻이 실리고, 무엇을 적어야 하는지가 화면에서 사라진다.
+    const { partyId } = await createParty([{ key: 'lead', label: '리드' }])
+
+    // **`Draft`에서 `Recruiting`으로 옮기고 나서야 역할이 찬다**
+    // (`fillRole`: *"역할 충원은 Recruiting에서만 가능하다"*). 방에서 파티를 여는
+    // 일은 «만들고 사람을 모으기 시작한다»이므로 그 두 걸음이 한 몸이다 —
+    // 나누면 `Draft`인 채로 아무도 못 들어가는 파티가 남는다. 시험이 잡았다.
+    await transition(partyId, 'Recruiting', participantId)
+    await fillRole(partyId, 'lead', participantId)
+
+    // **이름은 마지막이다.** `setPartyTitle`이 역할 보유자만 허용한다 —
+    // 들어가기 전에 부르면 403이다.
+    await setPartyTitle(partyId, title, participantId)
+    return
+  }
+
+  if (action.kind === 'party.join') {
+    // **자기만 넣는다.** 표가 그 파티와 역할을 정했고, 사람은 누른 그 사람이다 —
+    // 남을 넣는 길은 이 방에 없다.
+    await fillRole(action.partyId, action.roleKey, participantId)
+    return
+  }
+
+  // `party.select`는 아직 실행할 것이 없다 — 지금 파티는 스카웃 넷이 설 때
+  // 뜻을 갖는다. 그때까지 «고르기»는 메뉴에서 그 방으로 가는 것으로 족하다.
+}
+
 const menuEnvelope = (
   channels: ChannelSummary[],
   id: string,
@@ -176,7 +225,7 @@ type Connection = {
    * 계획을 새로 보낼 때마다 갈아 끼운다 — 낡은 표를 남기면 **화면에 없는 버튼이
    * 계속 먹는다.**
    */
-  actions: Map<string, PartyState>
+  actions: Map<string, ChannelAction>
   /**
    * 이 연결이 붙어 있는 기기. **`slime.channel.select`가 싣고 온다.**
    *
@@ -219,7 +268,7 @@ const pushPlanTo = async (
     (c) => c.channelId === channelId,
   )
   const planned =
-    summary === undefined ? null : await planForChannel(summary, connection.device, delegatedToken)
+    summary === undefined ? null : await planForChannel(summary, connection.device, delegatedToken, connection.participantId)
   connection.actions = planned?.actions ?? new Map()
   if (planned === null) return
   try {
@@ -495,9 +544,26 @@ export const attachHub = (app: FastifyInstance): void => {
               const actionId = typeof data['actionId'] === 'string' ? data['actionId'] : null
               // **표에 없는 것은 실행하지 않는다.** 이 연결에 보낸 계획에 없던 행동이다 —
               // 화면에 그린 적이 없으므로 사용자가 눌렀을 리도 없다
-              const to = actionId === null ? undefined : connection.actions.get(actionId)
-              if (to === undefined) {
+              const action = actionId === null ? undefined : connection.actions.get(actionId)
+              if (action === undefined) {
                 fail('이 화면에 없는 행동이다')
+                return
+              }
+
+              // **`C0`이 내는 행동은 파티 전이가 아니다.** 방을 먼저 가른다 —
+              // 아래 전이 경로는 «이 방이 곧 그 파티»를 전제하는데, society
+              // 자신의 방은 어느 파티의 것도 아니다.
+              if (action.kind !== 'transition') {
+                try {
+                  await runRoomAction(action, participantId, data)
+                } catch (error) {
+                  fail(error instanceof DomainError ? error.message : '실행하지 못했다')
+                  return
+                }
+                // 파티가 생기거나 사람이 찼다 — **메뉴와 이 방이 둘 다 낡았다.**
+                // 새 방이 생겼으면 메뉴에 없고, 들어간 파티는 목록에서 빠져야 한다.
+                push(menuEnvelope(await myChannels(), nextId('menu'), channelId))
+                await pushPlanTo(connection, channelId)
                 return
               }
 
@@ -511,12 +577,11 @@ export const attachHub = (app: FastifyInstance): void => {
               try {
                 // **허용 판정을 여기서 다시 하지 않는다.** `transition()`이 이미
                 // `runGate` → `ALLOWED_TRANSITIONS` → `assertGuard` 셋을 지난다 —
-                // Hub에서 한 번 더 판정하면 **규칙이 두 곳에서 갈린다**(`§52`의 모양)
-                moved = await transition(partyId, to, participantId)
+                // Hub에서 한 번 더 판정하면 **규칙이 두 곳에서 갈린다**
+                moved = await transition(partyId, action.to, participantId)
               } catch (error) {
-                // **도메인의 말을 그대로 낸다.** *"역할이 충원되지 않았다"* 같은 사유가
-                // 이미 사람이 읽을 한글이고, 렌더러가 그것을 그린다.
-                // **가드를 planner로 복제하지 않고도 사용자가 이유를 아는 길이 이것이다**
+                // **도메인의 말을 그대로 낸다.** *"역할이 충원되지 않았다"* 같은
+                // 사유가 이미 사람이 읽을 한글이고, 렌더러가 그것을 그린다.
                 fail(error instanceof DomainError ? error.message : '전이하지 못했다')
                 return
               }

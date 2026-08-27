@@ -601,3 +601,97 @@ export const listTransitions = async (partyId: string): Promise<TransitionRecord
     occurredAt: row.occurred_at,
   }))
 }
+
+/** society 자신의 방이 쓰는 요약 — 방 하나에 담을 만큼만 든다. */
+export type PartyCard = {
+  id: string
+  title: string | null
+  state: PartyState
+  /** 아직 사람이 없는 역할. **`C0`에서 여기로 들어간다.** */
+  openRoles: { roleKey: string; label: string }[]
+  filledCount: number
+  roleCount: number
+}
+
+/**
+ * 그 사람이 든 파티들.
+ *
+ * **`party_role.filled_by`가 소속의 정본이다** — 채널 구성원으로 세면 고용된
+ * 에이전트까지 섞이고, 그것은 파티의 사람이 아니다.
+ */
+export const listMyParties = async (participantId: string): Promise<PartyCard[]> =>
+  listPartyCards(
+    `select distinct p.id from party p
+       join party_role r on r.party_id = p.id
+      where r.filled_by = $1`,
+    [participantId],
+  )
+
+/**
+ * 들어갈 수 있는 파티 — **빈 역할이 있고 아직 내가 없는 것.**
+ *
+ * `Recruiting`으로 좁힌다: `fillRole`이 그 상태에서만 열린다. 다른 상태의
+ * 파티를 목록에 내면 **누르면 반드시 409인 버튼**을 그리는 셈이다.
+ *
+ * **사람을 찾지 않는다**(주관자 확정). 파티가 목록에 서고 사람이 그 자리에
+ * 들어간다 — 그 반대가 아니다. 그래서 이 표면에는 사람 이름이 없다.
+ */
+export const listOpenParties = async (
+  participantId: string,
+  /**
+   * 최대 몇 개까지. **한 개 더 받아 온다** — 부르는 쪽이 «더 있다»를 말할 수
+   * 있어야 한다. 조용히 자르면 화면이 «이게 전부»로 읽힌다.
+   */
+  limit = 5,
+): Promise<PartyCard[]> =>
+  listPartyCards(
+    `select distinct p.id from party p
+       join party_role r on r.party_id = p.id
+      where p.state = 'Recruiting'
+        and r.filled_by is null
+        and not exists (
+          select 1 from party_role mine
+           where mine.party_id = p.id and mine.filled_by = $1
+        )`,
+    [participantId],
+    limit + 1,
+  )
+
+const listPartyCards = async (
+  where: string,
+  params: unknown[],
+  limit?: number,
+): Promise<PartyCard[]> => {
+  const { rows } = await pool.query<{
+    id: string
+    title: string | null
+    state: PartyState
+    roles: { roleKey: string; label: string; filledBy: string | null }[] | null
+  }>(
+    `select p.id, p.title, p.state,
+            (select json_agg(json_build_object(
+                      'roleKey', r.role_key,
+                      'label', coalesce(r.label, r.role_key),
+                      'filledBy', r.filled_by) order by r.role_key)
+               from party_role r where r.party_id = p.id) as roles
+       from party p
+      where p.id in (${where})
+      order by p.created_at desc, p.id
+      ${limit === undefined ? '' : `limit ${Number(limit)}`}`,
+    params,
+  )
+
+  return rows.map((row) => {
+    const roles = row.roles ?? []
+    return {
+      id: row.id,
+      title: row.title,
+      state: row.state,
+      openRoles: roles
+        .filter((role) => role.filledBy === null)
+        .map(({ roleKey, label }) => ({ roleKey, label })),
+      filledCount: roles.filter((role) => role.filledBy !== null).length,
+      roleCount: roles.length,
+    }
+  })
+}

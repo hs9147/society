@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { forgetCards } from '../src/gateway.js'
+import { createParty, fillRole, transition } from '../src/party.js'
 import { decodeEnvelope, encodeEnvelope } from '../src/hub.js'
 import { migrate } from '../src/migrate.js'
 import { planForChannel } from '../src/planner.js'
@@ -215,7 +216,9 @@ test('행동 표가 후보를 전부 짝짓는다 — 점이 든 역할까지', 
   const planned = await planForChannel(summary)
   assert.ok(planned !== null)
 
-  assert.deepEqual([...planned.actions.values()], ['Executing'])
+  // 표가 «무엇을 하는 행동인가»를 든다 — 종전에는 전이 대상 문자열 하나였는데,
+  // society 자신의 방이 파티 전이가 아닌 행동을 내면서 꼬리표가 붙었다.
+  assert.deepEqual([...planned.actions.values()], [{ kind: 'transition', to: 'Executing' }])
 })
 
 /**
@@ -897,4 +900,67 @@ test('표면이 카드 여럿을 내면 장마다 자기 조각이 붙는다', a
     embeds.map(([id]) => id).sort(),
     ['agent.embed.0.0', 'agent.embed.1.0'],
   )
+})
+
+/**
+ * society 자신의 방 — **여기서 파티가 생기고 사람이 찬다.**
+ *
+ * 주관자 확정 — *"society 자체도 채널에 포함"* · ***"사람을 찾지 않고 파티를
+ * 만들거나 파티에 들어간다."***
+ */
+test('society 방은 파티 만들기와 들어갈 파티를 낸다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const { rows } = await pool.query<{ id: string }>("select id from channel where kind = 'C0'")
+  const home = rows[0]
+  assert.ok(home, 'society 방이 없다 — 030 마이그레이션이 돌지 않았다')
+
+  // 남이 연 파티에 빈 역할이 하나 있다.
+  const owner = randomUUID()
+  await pool.query(
+    "insert into participant (id, kind, display_name) values ($1, 'person', '주인')",
+    [owner],
+  )
+  const opened = await createParty([{ key: 'lead', label: '리드' }, { key: 'design', label: '도안' }])
+  // `Draft`에서는 아무도 못 들어간다 — 모집을 시작해야 자리가 열린다
+  await transition(opened.partyId, 'Recruiting', owner)
+  await fillRole(opened.partyId, 'lead', owner)
+
+  const viewer = randomUUID()
+  await pool.query(
+    "insert into participant (id, kind, display_name) values ($1, 'person', '보는이')",
+    [viewer],
+  )
+
+  const summary = { channelId: home.id, kind: 'C0', partyId: null, title: 'society',
+    soleMemberName: null, agents: [], surfaceAnsName: null } as unknown as Parameters<typeof planForChannel>[0]
+  const planned = await planForChannel(summary, undefined, undefined, viewer)
+  assert.ok(planned !== null)
+
+  const names = ((planned.plan as { components?: { accessibility?: { name?: string } }[] })
+    .components ?? []).map((c) => c.accessibility?.name ?? '')
+  assert.ok(names.includes('파티 만들기'), `파티 만들기가 없다: ${names.join(' / ')}`)
+  assert.ok(names.includes('내 파티'), `내 파티가 없다: ${names.join(' / ')}`)
+  assert.ok(names.includes('들어갈 파티'), `들어갈 파티가 없다: ${names.join(' / ')}`)
+
+  // **빈 역할마다 버튼 하나다** — 파티 단위로 두면 어느 자리에 들어가는지를
+  // 사람이 고를 수 없다. `lead`는 찼으므로 이 파티에서는 `design` 하나뿐이다.
+  //
+  // **다른 시험이 연 파티도 목록에 있다** — 그것이 맞는 동작이므로 이 파티의
+  // 것만 골라서 본다.
+  const joinsOf = (plan: Awaited<ReturnType<typeof planForChannel>>) =>
+    [...(plan?.actions.values() ?? [])].filter(
+      (a) => a.kind === 'party.join' && a.partyId === opened.partyId,
+    )
+  assert.deepEqual(joinsOf(planned), [
+    { kind: 'party.join', partyId: opened.partyId, roleKey: 'design' },
+  ])
+
+  // **내가 든 파티는 «들어갈 파티»에 없다.**
+  await fillRole(opened.partyId, 'design', viewer)
+  const after = await planForChannel(summary, undefined, undefined, viewer)
+  assert.deepEqual(joinsOf(after), [], '이미 든 파티가 목록에 남았다')
 })

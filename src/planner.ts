@@ -3,7 +3,11 @@ import { createRequire } from 'node:module'
 import { config } from './config.js'
 import { framable, readCard } from './gateway.js'
 import type { ChannelSummary } from './messaging.js'
-import { getParty, type PartyState } from './party.js'
+import { getParty, type PartyState,
+  listMyParties,
+  listOpenParties,
+  type PartyCard,
+} from './party.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
 /**
@@ -136,6 +140,27 @@ const AGENT_INPUT_ROLE = 'agent.input'
 /** 그 입력을 보내는 행동. **화면이 실행한다** — 상대의 자격이 필요하다 */
 const AGENT_SUBMIT_ROLE = 'agent.submit'
 const AGENT_SUBMIT_ACTION = 'submit'
+
+/** society 자신의 방(`C0`)이 쓰는 조각 이름들. */
+const PARTY_CREATE_ROLE = 'party.create'
+const PARTY_CREATE_SUBMIT_ROLE = 'party.create.submit'
+const PARTY_CREATE_ACTION = 'create'
+const MY_PARTIES_ROLE = 'party.mine'
+const OPEN_PARTIES_ROLE = 'party.open'
+const PARTY_JOIN_ROLE = 'party.join'
+/**
+ * 들어가기 버튼의 행동 이름 — **버튼마다 다르다.**
+ *
+ * slime이 `actionId`를 **행동 이름에서** 만든다(`join` → `act.join`). 모든
+ * 버튼에 같은 이름을 주면 다섯 버튼이 `act.join` 하나를 공유하고, 행동 표는
+ * **마지막 것만** 남긴다 — 화면에는 다섯이 보이는데 어느 것을 눌러도 같은
+ * 파티에 들어간다. 시험이 그것을 잡았다.
+ */
+const joinAction = (index: number, at: number): string => `join${index}_${at}`
+
+/** 파티 한 줄 — 상태와 «몇 자리 중 몇 자리»가 한눈에 읽혀야 한다. */
+const partyLine = (party: PartyCard): string =>
+  `· ${party.title ?? '이름 없는 파티'} — ${party.state} · 역할 ${party.filledCount}/${party.roleCount}`
 
 /**
  * 그 에이전트의 오리진. `AGENT_ENDPOINTS`는 A2A 주소(`…/a2a`)를 들고 있고
@@ -439,8 +464,29 @@ export type DeviceView = { deviceRef: string; surface: string }
 /** 말하지 않은 연결. **종전에는 모든 연결이 이것이었다** */
 const WEB: DeviceView = { deviceRef: 'device:web', surface: 'web' }
 
+/**
+ * 그 버튼이 무엇을 뜻하는지.
+ *
+ * **종전에는 파티 전이 하나뿐이었다.** society 자신의 방(`C0`)이 생기면서
+ * 방이 내는 행동이 여러 종류가 됐다 — 파티를 만들고, 빈 역할에 들어가고,
+ * 에이전트를 계약한다.
+ *
+ * **꼬리표를 붙인다.** 문자열 하나로 두고 모양으로 가르면(«`:`가 들어 있으면
+ * 파티 합류») 새 행동이 늘 때마다 그 규칙이 늘고, 그 규칙은 낸 쪽과 받는 쪽
+ * 두 곳에 있게 된다. 여기서 한 번 정하고 Hub는 `kind`만 본다.
+ */
+export type ChannelAction =
+  /** 그 파티를 그 상태로 옮긴다. `C1`의 것이고 종전부터 있던 유일한 종류다. */
+  | { kind: 'transition'; to: PartyState }
+  /** 파티를 새로 연다. 이름과 역할은 작성 칸에서 온다. */
+  | { kind: 'party.create' }
+  /** 그 파티의 그 빈 역할에 **자기가** 들어간다. 남을 넣는 길은 두지 않는다. */
+  | { kind: 'party.join'; partyId: string; roleKey: string }
+  /** 그 파티를 «지금 파티»로 삼는다. 연결에만 남고 저장되지 않는다. */
+  | { kind: 'party.select'; partyId: string }
+
 /** 계획과, 그 계획이 그린 버튼이 무엇을 뜻하는지 */
-export type ChannelPlan = { plan: unknown; actions: Map<string, PartyState> }
+export type ChannelPlan = { plan: unknown; actions: Map<string, ChannelAction> }
 
 /**
  * 그 채널의 계획 하나.
@@ -466,6 +512,13 @@ export const planForChannel = async (
   device: DeviceView = WEB,
   /** 그 방 상대의 대리 토큰. 저장하지 않고 이 호출로만 흐른다 */
   delegatedToken?: string,
+  /**
+   * 보고 있는 사람. **`C0`이 이 값으로 갈린다** — 방은 하나인데 «내 파티»와
+   * «들어갈 파티»가 사람마다 다르다.
+   *
+   * 다른 방은 이 값을 쓰지 않는다. 그쪽은 방 자체가 이미 그 사람의 것이다.
+   */
+  viewer?: string,
 ): Promise<ChannelPlan | null> => {
   const slime = core()
   if (slime === null) return null
@@ -581,6 +634,113 @@ export const planForChannel = async (
   })
 
   let requiresConfirmation = false
+
+  // **조각 id로 곧장 아는 행동.** society 자신의 방(`C0`)이 내는 것들이다 —
+  // 파티 전이처럼 «역할.대상»으로 결정되지 않는다.
+  const roomActions = new Map<string, ChannelAction>()
+
+  // ── society 자신의 방 ────────────────────────────────────────────────────
+  //
+  // **여기서 파티가 생기고 사람이 찬다.** 주관자 확정 — *"society 자체도 채널에
+  // 포함. society 내에서 파티 선택, 에이전트 계약(스카웃 넷)"* ·
+  // ***"사람을 찾지 않고 파티를 만들거나 파티에 들어간다."***
+  //
+  // **사람 목록이 없다.** 파티가 목록에 서고 사람이 그 자리에 들어간다 — 그
+  // 반대가 아니다. 그래서 이 방에는 남의 이름을 찾는 자리가 없고, 가명을 두기로
+  // 한 판단(`pseudonym.ts`)과도 어긋나지 않는다.
+  if (channel.kind === 'C0' && viewer !== undefined) {
+    // 1. 파티 만들기 — 이름을 적고 보낸다.
+    components.push({
+      role: PARTY_CREATE_ROLE,
+      contentRef: `artifact://society/channel/${channel.channelId}/party-create`,
+      // 작성 중인 이름은 그 사람의 것이지만 **보관할 이유가 없다** — 보내면
+      // 파티가 되고, 안 보내면 없던 일이다
+      compose: 'notPersisted',
+      risk: 'low',
+      privacy: 'personal',
+    })
+    labels[PARTY_CREATE_ROLE] = {
+      name: '파티 만들기',
+      summary: '이름을 적으면 그 이름으로 파티가 열립니다. 역할은 만든 뒤에 채웁니다.',
+    }
+    components.push({
+      role: PARTY_CREATE_SUBMIT_ROLE,
+      contentRef: `artifact://society/channel/${channel.channelId}/party-create`,
+      actions: [PARTY_CREATE_ACTION],
+      risk: 'low',
+      privacy: 'personal',
+    })
+    labels[PARTY_CREATE_SUBMIT_ROLE] = {
+      name: '만들기',
+      actions: { [PARTY_CREATE_ACTION]: '만들기' },
+    }
+    roomActions.set(`${PARTY_CREATE_SUBMIT_ROLE}.${PARTY_CREATE_ACTION}`, { kind: 'party.create' })
+
+    // 2. 내 파티 — 고르면 그 방으로 간다.
+    const mine = await listMyParties(viewer)
+    components.push({
+      role: MY_PARTIES_ROLE,
+      contentRef: `artifact://society/channel/${channel.channelId}/my-parties`,
+      risk: 'low',
+      privacy: 'personal',
+    })
+    labels[MY_PARTIES_ROLE] = {
+      name: '내 파티',
+      summary:
+        mine.length === 0
+          ? '아직 든 파티가 없습니다.'
+          : mine.map(partyLine).join('\n'),
+    }
+
+    // 3. 들어갈 파티 — 빈 역할마다 버튼 하나.
+    //
+    // **버튼이 역할 단위다.** 파티 단위로 두면 «어느 자리에 들어가는가»를
+    // 사람이 고를 수 없고, 그것은 그 사람이 무엇을 맡는지가 사후에 정해진다는 뜻이다.
+    // **자르고, 자른 것을 말한다.** 방은 버튼을 무한정 낼 수 있다 —
+    // 시험 DB에 44개가 쌓여 있었고 그만큼의 버튼이 그려졌다. 조용히 자르면
+    // 화면이 «이게 전부»로 읽히므로 «더 있다»를 함께 낸다.
+    const OPEN_LIMIT = 5
+    const found = await listOpenParties(viewer, OPEN_LIMIT)
+    const open = found.slice(0, OPEN_LIMIT)
+    const more = found.length > OPEN_LIMIT
+    components.push({
+      role: OPEN_PARTIES_ROLE,
+      contentRef: `artifact://society/channel/${channel.channelId}/open-parties`,
+      risk: 'low',
+      privacy: 'public',
+    })
+    labels[OPEN_PARTIES_ROLE] = {
+      name: '들어갈 파티',
+      summary:
+        open.length === 0
+          ? '지금 모집 중인 파티가 없습니다.'
+          : open.map(partyLine).join('\n') + (more ? '\n외 더 있습니다' : ''),
+    }
+
+    open.forEach((party: PartyCard, index: number) => {
+      party.openRoles.forEach((role, at: number) => {
+        const joinRole = `${PARTY_JOIN_ROLE}.${index}.${at}`
+        const action = joinAction(index, at)
+        components.push({
+          role: joinRole,
+          contentRef: `artifact://society/channel/${channel.channelId}/open-parties`,
+          actions: [action],
+          risk: 'low',
+          privacy: 'public',
+        })
+        const name = party.title ?? '이름 없는 파티'
+        labels[joinRole] = {
+          name: `${name} · ${role.label}`,
+          actions: { [action]: '들어가기' },
+        }
+        roomActions.set(`${joinRole}.${action}`, {
+          kind: 'party.join',
+          partyId: party.id,
+          roleKey: role.roleKey,
+        })
+      })
+    })
+  }
 
   // **`semanticRole`별로 묶는다.** 위험도가 그 단위로 갈리기 때문이다 —
   // 전이마다 조각을 따로 두면 저위험 전이도 고위험 조각에 섞여 그렇게 그려지고,
@@ -713,7 +873,7 @@ export const planForChannel = async (
   // 막힌 것은 계획이 아니다. 부르는 쪽이 봉투로 내보내지 않도록 여기서 가른다
   if (typeof parsed === 'object' && parsed !== null && 'blocked' in parsed) return null
 
-  return { plan: parsed, actions: pairActions(parsed, grouped) }
+  return { plan: parsed, actions: pairActions(parsed, grouped, roomActions) }
 }
 
 /**
@@ -733,8 +893,16 @@ export const planForChannel = async (
 const pairActions = (
   plan: unknown,
   grouped: Map<string, { actions: PartyState[] }>,
-): Map<string, PartyState> => {
-  const paired = new Map<string, PartyState>()
+  /**
+   * 조각 id로 곧장 아는 행동. **파티 전이가 아닌 것들이 여기로 온다.**
+   *
+   * 전이는 `역할.대상상태`로 조각 id가 결정되지만, «이 파티의 이 역할에
+   * 들어간다»는 그 모양에 담기지 않는다 — 담으려면 조각 id에 값을 인코딩하게
+   * 되고, 그러면 **id의 모양이 계약**이 되어 낸 쪽과 받는 쪽 두 곳에 산다.
+   */
+  direct: Map<string, ChannelAction>,
+): Map<string, ChannelAction> => {
+  const paired = new Map<string, ChannelAction>()
   const components = (plan as { components?: unknown }).components
   if (!Array.isArray(components)) return paired
 
@@ -742,10 +910,17 @@ const pairActions = (
     const component = raw as { componentId?: unknown; actionId?: unknown }
     const { componentId, actionId } = component
     if (typeof componentId !== 'string' || typeof actionId !== 'string') continue
+
+    const known = direct.get(componentId)
+    if (known !== undefined) {
+      paired.set(actionId, known)
+      continue
+    }
+
     for (const [role, group] of grouped) {
       const to = group.actions.find((action) => `${role}.${action}` === componentId)
       if (to !== undefined) {
-        paired.set(actionId, to)
+        paired.set(actionId, { kind: 'transition', to })
         break
       }
     }
