@@ -116,45 +116,6 @@ const GROUP_NAME: Record<string, string> = {
 }
 
 /**
- * 그 에이전트가 **아무에게나 열어 둔** 읽기 하나. `C3` 방이 이것으로 채워진다.
- *
- * **A2A가 아니다.** ethos의 카드에 있는 skill은 `decision-session` 하나뿐이고
- * 그것은 사용자 토큰을 요구하는 대화다. 반면 오늘의 질문은 명세가 **유일한 예외로
- * 연 공개 읽기**다 — *"모든 엔드포인트는 인증 필수이며, 예외는
- * `GET /v1/community/today`(비로그인 열람 허용)뿐이다"*. 자기 웹앱이 부르는 그
- * 주소를 같이 부르는 것이므로 계약을 우회하는 것이 아니다.
- *
- * **사용자별인 것은 여기 못 들어온다.** afo 자산 현황은 토큰에서 푼 신원으로
- * 갈리고 그 토큰의 `aud`가 society의 것과 다르다 — 그 축은 설계대로 막는 것이라
- * 뚫지 않는다.
- */
-type AgentRead = {
-  path: string
-  /** 방 안에 붙을 제목. **메뉴 이름과 다를 수 있다** — 메뉴는 방을, 이것은 그 안의 조각을 가리킨다 */
-  name: string
-  /** 응답에서 사람이 읽을 한 줄을 꺼낸다. 없으면 `undefined` — 그러면 조각을 내지 않는다 */
-  extract: (body: unknown) => string | undefined
-}
-
-/**
- * **실측한 모양만 적는다.** ethos 명세 문서는 이 칸을 `question.text`로 적어 두었지만
- * 실제 응답은 `question.question`이다 — 문서를 믿고 적었으면 화면이 조용히 비었다.
- *
- * **mentor는 여기서 빠졌다** — 카드로 선언했으므로 이 표가 알 필요가 없다.
- * 선언한 에이전트가 늘수록 이 표는 줄고, **비면 지운다.**
- */
-const AGENT_READS: Record<string, AgentRead> = {
-  'ethos.decision.v1': {
-    path: '/v1/community/today',
-    name: '오늘의 질문',
-    extract: (body) => {
-      const question = (body as { question?: { question?: unknown } }).question?.question
-      return typeof question === 'string' ? question : undefined
-    },
-  },
-}
-
-/**
  * **방이 그 조각을 기다리지 않는다.** 에이전트가 죽어 있거나 느리면 조각만 빠지고
  * 방은 그대로 열린다 — `INFRA-13`이 *"`core`가 없으면 계획이 없다. 그래도 채널은
  * 열린다"*로 정한 그 자리다. 시한을 짧게 두는 것이 그 약속의 실체다.
@@ -364,14 +325,12 @@ const readAgentSurface = async (
     return null
   }
 
-  const read = AGENT_READS[ansName]
-  if (read === undefined) return null
-  const body = await fetchJson(`${origin}${read.path}`)
-  if (body === null) return null
-  const text = read.extract(body)
-  if (text === undefined || text.trim().length === 0) return null
-  // 표 대비책은 공개 읽기만 담는다 — 그렇게 못박아 두었다
-  return { name: read.name, text, personal: false, embeds: [] }
+  // **표가 비었다.** 선언하지 않은 에이전트를 위해 society가 들고 있던 목록이
+  // 있었고(`AGENT_READS`), 셋이 모두 카드로 옮기면서 마지막 항목이 사라졌다.
+  //
+  // **이 자리가 그 표가 향하던 곳이다** — society는 이제 **어떤 에이전트도 이름으로
+  // 알지 않는다.** 새 에이전트가 붙어도 여기 고칠 것이 없다.
+  return null
 }
 
 /**
