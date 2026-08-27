@@ -194,6 +194,42 @@ const agentOrigin = (ansName: string): string | undefined => {
   }
 }
 
+/**
+ * 계획에 박을 수 있는 그림의 상한.
+ *
+ * **계획이 커지면 화면이 늦게 뜬다.** 조각 하나가 없는 것보다 방 전체가 늦는 것이
+ * 나쁘다 — 넘으면 그 조각을 내지 않는다.
+ */
+const MAX_IMAGE_BYTES = 256 * 1024
+
+/**
+ * 그림을 받아 **data URI로** 돌려준다. 못 받으면 `null` — 오류가 아니다.
+ *
+ * **주소를 화면에 넘기지 않는 이유** — `<img src>`로 두면 브라우저가 다시 부르는데
+ * 그 요청에는 자격이 실리지 않는다. 사용자별 그림이면 그때 열리지 않고, 열린다면
+ * 그것대로 **자격 없이 열리는 그림**이라는 뜻이다.
+ *
+ * **그림이 아닌 것을 박지 않는다.** `content-type`을 보고 아니면 버린다 — 계획에
+ * 실린 data URI를 화면이 `<img>`로 그리므로, 다른 것이 오면 깨진 그림만 남는다.
+ */
+const fetchImage = async (url: string, bearer?: string): Promise<string | null> => {
+  try {
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+      ...(bearer === undefined ? {} : { headers: { authorization: `Bearer ${bearer}` } }),
+    })
+    if (!response.ok) return null
+    const type = response.headers.get('content-type') ?? ''
+    if (!type.startsWith('image/')) return null
+
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (bytes.byteLength > MAX_IMAGE_BYTES) return null
+    return `data:${type.split(';')[0]};base64,${Buffer.from(bytes).toString('base64')}`
+  } catch {
+    return null
+  }
+}
+
 /** 그 방의 에이전트에게서 한 줄을 읽어 온다. 못 읽으면 `null` — **오류가 아니다** */
 const readAgentSurface = async (
   channel: ChannelSummary,
@@ -215,7 +251,7 @@ const readAgentSurface = async (
    *
    * **프레임이 거부되는 것은 여기 오지 않는다** — `readCard`가 미리 보고 걸렀다.
    */
-  embeds: { url: string; height?: number; name?: string }[]
+  embeds: { url: string; height?: number; name?: string; image?: { src: string; alt: string } }[]
 } | null> => {
   if (channel.kind !== 'C3') return null
   // `C3`는 에이전트 하나짜리 방이다. 둘 이상이면 어느 쪽 표면인지 정해지지 않으므로 내지 않는다
@@ -251,6 +287,7 @@ const readAgentSurface = async (
       need?: { kind?: unknown; name?: unknown; hint?: unknown }
     } | null
     if (typeof surface?.title === 'string' && typeof surface.text === 'string') {
+      const title = surface.title
       if (surface.text.trim().length > 0) {
         // **`kind`가 `text`인 것만 받는다.** 모르는 종류를 입력칸으로 만들면
         // 사용자가 넣은 것을 상대가 못 읽고, 그 실패는 제출한 뒤에 나타난다
@@ -275,13 +312,33 @@ const readAgentSurface = async (
         // 우리 주소를 모르면(설정이 없으면) 아무것도 들이지 않는다. 모르면 거부한다.
         const mine = config.publicOrigin
         const origin = card.publicOrigin
-        const embeds =
-          origin === null || mine === undefined || origin === mine
-            ? []
-            : card.embed
-                // **프레임이 거부되는 것은 내지 않는다.** 브라우저가 막으면 빈 칸만
-                // 남고, 빈 칸은 아무것도 말하지 않는다 — 다른 칸으로 내려갈 자리다
-                .filter((part) => part.frameable)
+        const usable =
+          origin === null || mine === undefined || origin === mine ? [] : card.embed
+
+        // **프레임이 막힌 조각은 그림으로 내려간다.** 사다리의 둘째 칸이다 —
+        // 브라우저가 막으면 빈 칸만 남고, 빈 칸은 아무것도 말하지 않는다.
+        //
+        // **society가 받아 와 계획에 박는다.** `<img src>`로 주소를 두면 브라우저가
+        // 다시 부르는데 그 요청에는 자격이 실리지 않아 사용자별 그림이 열리지 않는다.
+        const pictures = new Map<string, { src: string; alt: string }>()
+        await Promise.all(
+          usable
+            .filter((part) => !part.frameable && part.image !== undefined)
+            .map(async (part) => {
+              const picture = await fetchImage(
+                `${origin}${part.image ?? ''}`,
+                card.surfaceAuth === 'delegated' ? delegatedToken : undefined,
+              )
+              if (picture !== null) {
+                // **`alt`는 반드시 있다.** 조각 이름이 없으면 표면 제목을 쓴다 —
+                // 빈 `alt`는 화면 읽기에 아무것도 남기지 않는다
+                pictures.set(part.path, { src: picture, alt: part.name ?? title })
+              }
+            }),
+        )
+
+        const embeds = usable
+                .filter((part) => part.frameable || pictures.has(part.path))
                 .map((part) => ({
                   // **토큰을 조각으로 붙인다.** 조각은 서버로 전송되지 않아 접근
                   // 로그·리퍼러에 남지 않는다 — Hub가 질의 문자열을 거부한 것과 같은 판단
@@ -292,6 +349,7 @@ const readAgentSurface = async (
                   }`,
                   ...(part.height === undefined ? {} : { height: part.height }),
                   ...(part.name === undefined ? {} : { name: part.name }),
+                  ...(pictures.has(part.path) ? { image: pictures.get(part.path) } : {}),
                 }))
 
         return {
@@ -437,8 +495,11 @@ export const planForChannel = async (
         risk: 'low',
         privacy: surface.personal ? 'personal' : 'public',
         // **«들일 수 있다»만 말한다.** 실제로 들일지는 계획기가 정한다 —
-        // 워치·글래스에 웹페이지를 띄우면 화면이 통째로 어긋난다
-        embed: part,
+        // 워치·글래스에 웹페이지를 띄우면 화면이 통째로 어긋난다.
+        //
+        // 프레임이 막힌 조각에는 `embed`가 없고 `image`만 있다 — 계획기가
+        // «프레임이 없으면 그림»으로 내려간다
+        ...(part.image === undefined ? { embed: part } : { image: part.image }),
       })
       // **이름이 없으면 표면의 제목을 쓴다.** 조각이 하나뿐일 때는 그것이 자연스럽고,
       // 여럿이면 카드가 이름을 붙여야 «어느 것인지»가 화면에 남는다

@@ -468,7 +468,19 @@ type Card = {
    *
    * `frameable`은 **미리 본 결과**다. 아래 참조.
    */
-  embed: { path: string; height?: number; name?: string; frameable: boolean }[]
+  embed: {
+    path: string
+    height?: number
+    name?: string
+    frameable: boolean
+    /**
+     * 프레임을 못 들일 때 대신 보일 그림의 경로.
+     *
+     * **`<img src>`로 두지 않는다** — 브라우저가 다시 부르는데 그 요청에는 자격이
+     * 실리지 않아 사용자별 그림이 열리지 않는다. society가 받아 와 계획에 박는다.
+     */
+    image?: string
+  }[]
   /**
    * 카드가 밝힌 **공개 주소의 오리진**. 없으면 `null`.
    *
@@ -543,7 +555,12 @@ export const readCard = async (endpoint: string): Promise<Card> => {
             ? []
             : [surface.params.embed]
         ).flatMap((raw) => {
-          const declared = raw as { path?: unknown; height?: unknown; name?: unknown }
+          const declared = raw as {
+            path?: unknown
+            height?: unknown
+            name?: unknown
+            image?: unknown
+          }
           // **`/`로 시작하는 경로만.** 절대 URL이면 카드가 프레임의 목적지를
           // 정하게 되고, 그러면 사용자의 자격이 실린 프레임이 아무 데나 열린다
           if (typeof declared.path !== 'string' || !declared.path.startsWith('/')) return []
@@ -552,6 +569,10 @@ export const readCard = async (endpoint: string): Promise<Card> => {
               path: declared.path,
               ...(typeof declared.height === 'number' ? { height: declared.height } : {}),
               ...(typeof declared.name === 'string' ? { name: declared.name } : {}),
+              // 그림도 경로다 — 절대 URL이면 카드가 목적지를 정하게 된다
+              ...(typeof declared.image === 'string' && declared.image.startsWith('/')
+                ? { image: declared.image }
+                : {}),
               // 카드를 읽는 시점에는 모른다 — 아래에서 채운다
               frameable: true,
             },
