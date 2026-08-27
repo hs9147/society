@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { config } from './config.js'
-import { readCard } from './gateway.js'
+import { framable, readCard } from './gateway.js'
 import type { ChannelSummary } from './messaging.js'
 import { getParty, type PartyState } from './party.js'
 import { buildTransitionIntents } from './ui-intent.js'
@@ -207,7 +207,27 @@ const agentIntro = async (channel: ChannelSummary): Promise<string | null> => {
     .catch(() => null)
 }
 
-/** 그 방의 에이전트에게서 한 줄을 읽어 온다. 못 읽으면 `null` — **오류가 아니다** */
+/**
+ * 그 에이전트가 방에 내는 **카드 하나.**
+ *
+ * **카드 하나가 API 하나다.** 에이전트가 그때그때 낼 것을 정한다 — 작품이 없으면
+ * 그 카드를 안 내면 되고, 그 판단은 상대의 것이다. 정적으로 선언해 두면 «있는데
+ * 안 보인다»와 «없는데 빈 카드가 있다»를 가릴 수 없다.
+ */
+type SurfaceCard = {
+  name: string
+  text: string
+  /** 그 에이전트가 받아야 답할 수 있다고 말한 것(규격 §3.1 `need`) */
+  need?: { name: string; hint?: string }
+  /**
+   * 이 카드에 들일 화면 조각들. 대리 토큰이 조각(`#`)으로 붙는다.
+   *
+   * **프레임이 거부되는 것은 여기 오지 않는다** — 미리 보고 걸렀다.
+   */
+  embeds: { url: string; height?: number; name?: string; image?: { src: string; alt: string } }[]
+}
+
+/** 그 방의 에이전트가 내는 카드들. 못 읽으면 빈 배열 — **오류가 아니다** */
 const readAgentSurface = async (
   channel: ChannelSummary,
   /**
@@ -217,136 +237,162 @@ const readAgentSurface = async (
    * 「쓰고 버린다」가 아니라 **둘 곳이 없다**는 편이 잊을 자리가 없다.
    */
   delegatedToken?: string,
-): Promise<{
-  name: string
-  text: string
-  personal: boolean
-  /** 그 에이전트가 받아야 답할 수 있다고 말한 것(규격 §3.1 `need`) */
-  need?: { name: string; hint?: string }
-  /**
-   * 방에 들일 그 에이전트의 화면 **조각들**. 대리 토큰이 조각(`#`)으로 붙는다.
-   *
-   * **프레임이 거부되는 것은 여기 오지 않는다** — `readCard`가 미리 보고 걸렀다.
-   */
-  embeds: { url: string; height?: number; name?: string; image?: { src: string; alt: string } }[]
-} | null> => {
-  if (channel.kind !== 'C3') return null
-  // `C3`는 에이전트 하나짜리 방이다. 둘 이상이면 어느 쪽 표면인지 정해지지 않으므로 내지 않는다
-  if (channel.agents.length !== 1) return null
-  const ansName = channel.agents[0]?.ansName
-  if (typeof ansName !== 'string') return null
+): Promise<{ personal: boolean; cards: SurfaceCard[] }> => {
+  const none = { personal: false, cards: [] as SurfaceCard[] }
+  // **표면의 출처는 둘이다.**
+  //
+  //   구성원이 낸다   `C3` — «나와 그 에이전트»의 방. 상대가 곧 구성원이다
+  //   방이 낸다       `C4` — 모두가 있는 방. 구성원이 아니라 방이 어디에 묻는지
+  //                   말한다. *"길드는 앱 및 기능 이름이지 참가자가 아니다"*
+  //                   (주관자 확정)이므로 길드를 구성원으로 넣을 수 없다 —
+  //                   넣으면 «나와 길드» 방이 하나 더 생긴다.
+  //
+  // **방이 말한 것이 먼저다.** 둘이 함께 있는 방은 지금 없지만, 있게 된다면
+  // «이 방은 여기서 온다»가 «여기 누가 있다»보다 곧은 말이다.
+  const ansName =
+    channel.surfaceAnsName ??
+    // `C3`는 에이전트 하나짜리 방이다. 둘 이상이면 어느 쪽 표면인지 정해지지 않는다
+    (channel.kind === 'C3' && channel.agents.length === 1
+      ? channel.agents[0]?.ansName
+      : undefined)
+  if (typeof ansName !== 'string') return none
 
   const endpoint = config.agentEndpoints[ansName]
   const origin = agentOrigin(ansName)
-  if (endpoint === undefined || origin === undefined) return null
+  if (endpoint === undefined || origin === undefined) return none
 
-  // **카드가 선언했으면 그것을 쓴다.** 그러면 에이전트가 늘어도 society는 그대로다 —
-  // 아래 표는 **아직 선언하지 않은 에이전트를 위한 대비책**으로만 남는다
   const card = await readCard(endpoint).catch(() => null)
-  const declared = card?.surfacePath ?? null
+  if (card === null || card.surfacePath === null) return none
 
-  if (declared !== null && card !== null) {
-    // **모르는 요구에는 부르지 않는다.** `auth`에 이 판이 모르는 낱말이 오면
-    // 공개로 떨어뜨리는 것도 대리로 읽는 것도 틀렸다
-    if (card.surfaceAuth === 'unknown') return null
-    // 대리인데 토큰이 없으면 **부르지 않는다.** 무인증으로 던져 401을 받는 것은
-    // 상대의 로그를 더럽히고 얻는 것이 없다
-    if (card.surfaceAuth === 'delegated' && delegatedToken === undefined) return null
-    const body = await fetchJson(
-      `${origin}${declared}`,
-      card.surfaceAuth === 'delegated' ? delegatedToken : undefined,
-    )
-    // **모양이 계약으로 고정돼 있다.** society가 남의 JSON을 해석하지 않는다 —
-    // 해석 규칙을 카드에 실으면 그 문제가 카드로 옮겨갈 뿐 사라지지 않는다
-    const surface = body as {
+  // **모르는 요구에는 부르지 않는다.** `auth`에 이 판이 모르는 낱말이 오면 공개로
+  // 떨어뜨리는 것도 대리로 읽는 것도 틀렸다
+  if (card.surfaceAuth === 'unknown') return none
+  // 대리인데 토큰이 없으면 부르지 않는다 — 무인증으로 던져 401을 받는 것은 상대의
+  // 로그를 더럽히고 얻는 것이 없다
+  const delegated = card.surfaceAuth === 'delegated'
+  if (delegated && delegatedToken === undefined) return none
+
+  const body = await fetchJson(
+    `${origin}${card.surfacePath}`,
+    delegated ? delegatedToken : undefined,
+  )
+  if (body === null) return none
+
+  // **하나로 답해도 받는다.** 규격은 목록으로 적지만 카드를 고치는 것은 상대의
+  // 일이라, 옛 모양이 오면 한 장짜리 목록으로 읽는다
+  const raw = Array.isArray(body) ? body : [body]
+
+  // **프레임을 낼 수 있는 오리진인가.** 카드는 상대가 쓰는 것이라 정직하다고
+  // 전제하지 않는다 — 악의적 카드가 이 화면의 주소를 선언하면 `allow-same-origin`
+  // 프레임이 **부모의 오리진으로 빠져나온다.** 우리 주소를 모르면 아무것도
+  // 들이지 않는다: 모르면 거부한다.
+  const publicOrigin =
+    card.publicOrigin !== null &&
+    config.publicOrigin !== undefined &&
+    card.publicOrigin !== config.publicOrigin
+      ? card.publicOrigin
+      : null
+
+  const cards: SurfaceCard[] = []
+  for (const entry of raw) {
+    const one = entry as {
       title?: unknown
       text?: unknown
       need?: { kind?: unknown; name?: unknown; hint?: unknown }
-    } | null
-    if (typeof surface?.title === 'string' && typeof surface.text === 'string') {
-      const title = surface.title
-      if (surface.text.trim().length > 0) {
-        // **`kind`가 `text`인 것만 받는다.** 모르는 종류를 입력칸으로 만들면
-        // 사용자가 넣은 것을 상대가 못 읽고, 그 실패는 제출한 뒤에 나타난다
-        const need =
-          surface.need?.kind === 'text' && typeof surface.need.name === 'string'
-            ? {
-                name: surface.need.name,
-                ...(typeof surface.need.hint === 'string' ? { hint: surface.need.hint } : {}),
-              }
-            : undefined
-        // **프레임은 공개 주소여야 한다.** 읽기는 society가 서버에서 부르므로
-        // 내부 이름(`http://afo:8730`)이 맞지만, **프레임은 브라우저가 부른다** —
-        // 도커 내부 이름은 브라우저에게 존재하지 않는 주소이고, 그때 화면에는
-        // **빈 칸만 남는다.** 카드의 `url`이 바깥에서 부르는 주소를 이미 말한다.
-        //
-        // 공개 주소를 못 밝힌 카드는 들이지 않는다 — 내부 주소로 프레임을 열면
-        // 무엇이 잘못됐는지 화면 어디에도 나타나지 않는다.
-        // **자기 오리진은 절대 들이지 않는다.** 카드는 상대가 쓰는 것이라 이
-        // 주소가 정직하다고 전제하지 않는다 — 악의적 카드가 이 화면의 주소를
-        // 선언하면 `allow-same-origin` 프레임이 **부모의 오리진으로 빠져나온다.**
-        //
-        // 우리 주소를 모르면(설정이 없으면) 아무것도 들이지 않는다. 모르면 거부한다.
-        const mine = config.publicOrigin
-        const origin = card.publicOrigin
-        const usable =
-          origin === null || mine === undefined || origin === mine ? [] : card.embed
-
-        // **프레임이 막힌 조각은 그림으로 내려간다.** 사다리의 둘째 칸이다 —
-        // 브라우저가 막으면 빈 칸만 남고, 빈 칸은 아무것도 말하지 않는다.
-        //
-        // **society가 받아 와 계획에 박는다.** `<img src>`로 주소를 두면 브라우저가
-        // 다시 부르는데 그 요청에는 자격이 실리지 않아 사용자별 그림이 열리지 않는다.
-        const pictures = new Map<string, { src: string; alt: string }>()
-        await Promise.all(
-          usable
-            .filter((part) => !part.frameable && part.image !== undefined)
-            .map(async (part) => {
-              const picture = await fetchImage(
-                `${origin}${part.image ?? ''}`,
-                card.surfaceAuth === 'delegated' ? delegatedToken : undefined,
-              )
-              if (picture !== null) {
-                // **`alt`는 반드시 있다.** 조각 이름이 없으면 표면 제목을 쓴다 —
-                // 빈 `alt`는 화면 읽기에 아무것도 남기지 않는다
-                pictures.set(part.path, { src: picture, alt: part.name ?? title })
-              }
-            }),
-        )
-
-        const embeds = usable
-                .filter((part) => part.frameable || pictures.has(part.path))
-                .map((part) => ({
-                  // **토큰을 조각으로 붙인다.** 조각은 서버로 전송되지 않아 접근
-                  // 로그·리퍼러에 남지 않는다 — Hub가 질의 문자열을 거부한 것과 같은 판단
-                  url: `${origin}${part.path}${
-                    delegatedToken === undefined
-                      ? ''
-                      : `#token=${encodeURIComponent(delegatedToken)}`
-                  }`,
-                  ...(part.height === undefined ? {} : { height: part.height }),
-                  ...(part.name === undefined ? {} : { name: part.name }),
-                  ...(pictures.has(part.path) ? { image: pictures.get(part.path) } : {}),
-                }))
-
-        return {
-          name: surface.title,
-          text: surface.text,
-          personal: card.surfaceAuth === 'delegated',
-          ...(need === undefined ? {} : { need }),
-          embeds,
-        }
-      }
+      embed?: unknown
     }
-    return null
+    // **모양이 계약으로 고정돼 있다.** society가 남의 JSON을 해석하지 않는다 —
+    // 해석 규칙을 카드에 실으면 그 문제가 카드로 옮겨갈 뿐 사라지지 않는다
+    if (typeof one.title !== 'string' || typeof one.text !== 'string') continue
+    if (one.text.trim().length === 0) continue
+
+    // **`kind`가 `text`인 것만 받는다.** 모르는 종류를 입력칸으로 만들면 사용자가
+    // 넣은 것을 상대가 못 읽고, 그 실패는 제출한 뒤에 나타난다
+    const need =
+      one.need?.kind === 'text' && typeof one.need.name === 'string'
+        ? {
+            name: one.need.name,
+            ...(typeof one.need.hint === 'string' ? { hint: one.need.hint } : {}),
+          }
+        : undefined
+
+    // **조각 선언은 두 곳에 있을 수 있다.**
+    //
+    //   카드가 선언   «이 에이전트에게는 화면이 있다» — afo·mentor·ethos가 그렇다.
+    //                 표면이 무엇을 내든 같은 화면이 딸린다.
+    //   응답이 선언   «이 카드에는 이 화면이 딸린다» — 카드마다 다를 때.
+    //
+    // **응답이 말했으면 그것이 먼저다.** 카드 것은 응답이 한 장일 때만 쓴다 —
+    // 여러 장에 같은 화면을 전부 붙이면 **한 화면이 방에 여러 번** 뜬다.
+    // 이 규칙이 없으면 배포된 셋의 프레임이 조용히 사라진다(실측으로 그랬다).
+    const declaredEmbed =
+      one.embed !== undefined ? one.embed : raw.length === 1 ? card.embed : []
+    const embeds = await embedsOf(declaredEmbed, publicOrigin, delegated ? delegatedToken : undefined, one.title)
+    cards.push({ name: one.title, text: one.text, ...(need === undefined ? {} : { need }), embeds })
   }
 
-  // **표가 비었다.** 선언하지 않은 에이전트를 위해 society가 들고 있던 목록이
-  // 있었고(`AGENT_READS`), 셋이 모두 카드로 옮기면서 마지막 항목이 사라졌다.
-  //
-  // **이 자리가 그 표가 향하던 곳이다** — society는 이제 **어떤 에이전트도 이름으로
-  // 알지 않는다.** 새 에이전트가 붙어도 여기 고칠 것이 없다.
-  return null
+  return { personal: delegated, cards }
+}
+
+/**
+ * 카드가 말한 화면 조각들을 **낼 수 있는 것만** 추린다.
+ *
+ * **프레임은 공개 주소여야 한다.** 읽기는 society가 서버에서 부르므로 내부
+ * 이름(`http://afo:8730`)이 맞지만 **프레임은 브라우저가 부른다** — 도커 내부
+ * 이름은 브라우저에게 존재하지 않는 주소이고, 그때 화면에는 **빈 칸만 남는다.**
+ *
+ * 프레임이 거부되면 그림으로 내려가고, 그림도 없으면 그 조각을 내지 않는다.
+ */
+const embedsOf = async (
+  declared: unknown,
+  publicOrigin: string | null,
+  delegatedToken: string | undefined,
+  fallbackName: string,
+): Promise<SurfaceCard['embeds']> => {
+  if (publicOrigin === null) return []
+  const parts = (Array.isArray(declared) ? declared : declared === undefined ? [] : [declared])
+    .flatMap((raw) => {
+      const one = raw as { path?: unknown; height?: unknown; name?: unknown; image?: unknown }
+      // **`/`로 시작하는 경로만.** 절대 URL이면 카드가 프레임의 목적지를 정하게
+      // 되고, 그러면 사용자의 자격이 실린 프레임이 아무 데나 열린다
+      if (typeof one.path !== 'string' || !one.path.startsWith('/')) return []
+      return [
+        {
+          path: one.path,
+          ...(typeof one.height === 'number' ? { height: one.height } : {}),
+          ...(typeof one.name === 'string' ? { name: one.name } : {}),
+          ...(typeof one.image === 'string' && one.image.startsWith('/')
+            ? { image: one.image }
+            : {}),
+        },
+      ]
+    })
+
+  const out: SurfaceCard['embeds'] = []
+  for (const part of parts) {
+    const url = `${publicOrigin}${part.path}${
+      delegatedToken === undefined ? '' : `#token=${encodeURIComponent(delegatedToken)}`
+    }`
+    if (await framable(`${publicOrigin}${part.path}`)) {
+      out.push({
+        url,
+        ...(part.height === undefined ? {} : { height: part.height }),
+        ...(part.name === undefined ? {} : { name: part.name }),
+      })
+      continue
+    }
+    // 프레임이 막혔다 — 사다리의 둘째 칸으로 내려간다
+    if (part.image === undefined) continue
+    const picture = await fetchImage(`${publicOrigin}${part.image}`, delegatedToken)
+    if (picture === null) continue
+    out.push({
+      url,
+      ...(part.height === undefined ? {} : { height: part.height }),
+      ...(part.name === undefined ? {} : { name: part.name }),
+      image: { src: picture, alt: part.name ?? fallbackName },
+    })
+  }
+  return out
 }
 
 /**
@@ -452,95 +498,87 @@ export const planForChannel = async (
 
   // **그 에이전트가 연 읽기를 한 줄 얹는다.** 못 읽으면 조각이 빠질 뿐 방은 열린다
   const surface = await readAgentSurface(channel, delegatedToken)
-  if (surface !== null) {
+
+  // **카드 하나가 API 하나다.** 에이전트가 그때그때 낼 것을 정하고, society는
+  // 그것을 순서대로 조각으로 옮긴다 — 무엇을 낼지 짐작하지 않는다.
+  surface.cards.forEach((entry, card) => {
+    // 카드가 하나뿐이면 번호를 붙이지 않는다 — 없는 구분이 있는 것처럼 보인다
+    const at = surface.cards.length > 1 ? `.${card}` : ''
+    const readRole = `${AGENT_READ_ROLE}${at}`
     components.push({
-      role: AGENT_READ_ROLE,
-      contentRef: `artifact://society/channel/${channel.channelId}/agent-read`,
+      role: readRole,
+      contentRef: `artifact://society/channel/${channel.channelId}/agent-read${at}`,
       // **이 칸이 화면의 취급을 가른다**(가림·공유 가능 여부). 대리로 읽은 것은
-      // 그 사람의 것이므로 `personal`이고, 공개 표면은 `public`이다 —
-      // 자산을 `public`으로 적으면 화면이 그렇게 다룬다
+      // 그 사람의 것이므로 `personal`이고, 공개 표면은 `public`이다
       risk: 'low',
       privacy: surface.personal ? 'personal' : 'public',
     })
-    labels[AGENT_READ_ROLE] = { name: surface.name, summary: surface.text }
+    labels[readRole] = { name: entry.name, summary: entry.text }
 
     // **조각마다 제안 하나씩.** 여럿을 한 조각에 합치지 않는다 — 조각이 곧 읽는
     // 사람이 지나가는 단위이고(`Alt+↓`), 합치면 «둘 중 무엇을 보는 중인지»가
-    // 흐려진다. **그래서 slime 계약은 «조각 하나에 프레임 하나»로 그대로다** —
-    // 다수는 여기서 풀린다.
-    surface.embeds.forEach((part, index) => {
-      const role = `${AGENT_EMBED_ROLE}.${index}`
+    // 흐려진다. **그래서 slime 계약은 «조각 하나에 프레임 하나»로 그대로다.**
+    entry.embeds.forEach((part, index) => {
+      const role = `${AGENT_EMBED_ROLE}${at}.${index}`
       components.push({
         role,
-        contentRef: `artifact://society/channel/${channel.channelId}/agent-embed/${index}`,
+        contentRef: `artifact://society/channel/${channel.channelId}/agent-embed${at}/${index}`,
         risk: 'low',
         privacy: surface.personal ? 'personal' : 'public',
         // **«들일 수 있다»만 말한다.** 실제로 들일지는 계획기가 정한다 —
         // 워치·글래스에 웹페이지를 띄우면 화면이 통째로 어긋난다.
         //
-        // 프레임이 막힌 조각에는 `embed`가 없고 `image`만 있다 — 계획기가
-        // «프레임이 없으면 그림»으로 내려간다
+        // 프레임이 막힌 조각에는 `embed`가 없고 `image`만 있다
         ...(part.image === undefined ? { embed: part } : { image: part.image }),
       })
       // **제목은 «어느 사이트인가»다.** 조각 안에 그 화면 자신의 제목이 이미
-      // 있으므로, 카드에 같은 말을 또 적으면 **한 화면에 같은 제목이 둘** 뜬다 —
-      // 실측으로 그렇게 났다.
+      // 있으므로, 카드에 같은 말을 또 적으면 **한 화면에 같은 제목이 둘** 뜬다.
       //
       // 카드가 답해야 하는 것은 «이 안이 무엇인가»가 아니라 **«이것이 누구의
-      // 화면인가»**다. 그것은 안에서 알 수 없다.
-      //
-      // 조각이 여럿일 때만 이름을 덧붙인다 — 그때는 주소만으로 갈리지 않는다.
+      // 화면인가»**다 — 그것은 안에서 알 수 없다.
       const site = new URL(part.url).host
       labels[role] = {
-        name: surface.embeds.length > 1 && part.name !== undefined
-          ? `${site} · ${part.name}`
-          : site,
+        name:
+          entry.embeds.length > 1 && part.name !== undefined ? `${site} · ${part.name}` : site,
       }
     })
 
-    // **상대가 «이것을 받아야 답한다»고 말했으면 입력칸을 낸다**(규격 §3.1 `need`).
-    // 그 판단은 상대의 것이다 — society는 «무엇이 필요한가»를 옮길 뿐 언제
-    // 필요한지 짐작하지 않는다.
     // **실제 화면이 있으면 자체 카드를 내지 않는다.** 사다리의 칸은 **대안이지
     // 겹치는 것이 아니다** — 프레임 안에 이미 그 입력이 있는데 society가 같은
     // 입력을 또 그리면 **같은 일을 하는 곳이 둘**이 되고, 어느 쪽에 넣은 것이
-    // 저장되는지 사람이 알 수 없다. 실측으로 그렇게 났다.
-    if (surface.need !== undefined && surface.embeds.length === 0) {
-      components.push({
-        role: AGENT_INPUT_ROLE,
-        contentRef: `artifact://society/channel/${channel.channelId}/agent-input`,
-        // **초안을 보관하지 않는다.** `personal`한 입력이 `persisted`면 서버가
-        // 24시간 들고 있게 되고, 대리 토큰조차 저장하지 않기로 한 자리에서
-        // **초안으로는 저장하는** 모순이 된다. 보관은 자료의 성격에서 따라온다
-        compose: surface.personal ? 'notPersisted' : 'persisted',
-        risk: 'low',
-        privacy: surface.personal ? 'personal' : 'public',
-      })
-      labels[AGENT_INPUT_ROLE] = {
-        name: surface.need.name,
-        ...(surface.need.hint === undefined ? {} : { summary: surface.need.hint }),
-      }
+    // 저장되는지 사람이 알 수 없다.
+    if (entry.need === undefined || entry.embeds.length > 0) return
 
-      // **작성 영역은 행동이 아니다**(slime `IntentComponent.compose` 주석) —
-      // 전송을 따로 낸다. 그 행동은 **자격이 필요하므로 화면이 실행한다**
-      components.push({
-        role: AGENT_SUBMIT_ROLE,
-        contentRef: `artifact://society/channel/${channel.channelId}/agent-input`,
-        actions: [AGENT_SUBMIT_ACTION],
-        // **society가 실행할 수 없다.** 상대의 자격이 필요하고 그것은 화면이
-        // 그때 받아 온다 — Hub가 들고 있으면 15분 뒤 조용히 낡는다
-        byHost: true,
-        // `PUT`이라 덮어쓰기이고 자금 이동이 아니다. `high`로 두면 확인 관문이
-        // 붙어 매번 두 번 눌러야 하는데 그 마찰이 지키는 것이 없다
-        risk: 'low',
-        privacy: surface.personal ? 'personal' : 'public',
-      })
-      labels[AGENT_SUBMIT_ROLE] = {
-        name: '보내기',
-        actions: { [AGENT_SUBMIT_ACTION]: '보내기' },
-      }
+    const inputRole = `${AGENT_INPUT_ROLE}${at}`
+    const submitRole = `${AGENT_SUBMIT_ROLE}${at}`
+    components.push({
+      role: inputRole,
+      contentRef: `artifact://society/channel/${channel.channelId}/agent-input${at}`,
+      // **초안을 보관하지 않는다.** `personal`한 입력이 `persisted`면 서버가
+      // 24시간 들고 있게 되고, 대리 토큰조차 저장하지 않기로 한 자리에서
+      // **초안으로는 저장하는** 모순이 된다
+      compose: surface.personal ? 'notPersisted' : 'persisted',
+      risk: 'low',
+      privacy: surface.personal ? 'personal' : 'public',
+    })
+    labels[inputRole] = {
+      name: entry.need.name,
+      ...(entry.need.hint === undefined ? {} : { summary: entry.need.hint }),
     }
-  }
+
+    // **작성 영역은 행동이 아니다**(slime `IntentComponent.compose`) — 전송을
+    // 따로 낸다. 그 행동은 **자격이 필요하므로 화면이 실행한다**
+    components.push({
+      role: submitRole,
+      contentRef: `artifact://society/channel/${channel.channelId}/agent-input${at}`,
+      actions: [AGENT_SUBMIT_ACTION],
+      // Hub가 토큰을 들고 있으면 15분 뒤 조용히 낡는다
+      byHost: true,
+      risk: 'low',
+      privacy: surface.personal ? 'personal' : 'public',
+    })
+    labels[submitRole] = { name: '보내기', actions: { [AGENT_SUBMIT_ACTION]: '보내기' } }
+  })
 
   let requiresConfirmation = false
 

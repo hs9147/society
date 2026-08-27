@@ -627,7 +627,7 @@ export const readCard = async (endpoint: string): Promise<Card> => {
  * **못 물어보면 «막힌 것»으로 본다.** 확인하지 못한 것을 «열려 있다»로 읽으면
  * 빈 칸이 뜨고, 빈 칸은 아무것도 말하지 않는다.
  */
-const framable = async (url: string): Promise<boolean> => {
+export const framable = async (url: string): Promise<boolean> => {
   try {
     // **`HEAD`를 안 받는 서버가 흔하다.** 실제로 afo가 `405`를 냈고, 그것을
     // «막혔다»로 읽어 **막은 적 없는 화면이 방에 안 떴다.** 거절이면 `GET`으로

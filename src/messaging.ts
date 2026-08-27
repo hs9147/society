@@ -200,6 +200,14 @@ export type ChannelSummary = {
    */
   title: string | null
   /**
+   * **이 방의 내용이 어디서 오는가.** 구성원이 아니라 **방**이 말한다.
+   *
+   * `C3`는 상대가 구성원이므로 이 칸이 `null`이고 `agents`에서 이름이 나온다.
+   * `C4`는 구성원이 없다 — *"길드는 앱 및 기능 이름이지 참가자가 아니다"*
+   * (주관자 확정). 길드는 그 방의 **구성원이 아니라 내용을 내는 곳**이다.
+   */
+  surfaceAnsName: string | null
+  /**
    * **구성원이 한 사람뿐이면 그 사람의 닉네임.** 아니면 `null`.
    *
    * 주관자 확정(2026-08-24) 둘이 여기서 만난다 — *"솔로 파티는 사용자 닉네임이 기본값"* ·
@@ -239,8 +247,9 @@ export const listMyChannels = async (participantRef: string): Promise<ChannelSum
     agents: { participantId: string; displayName: string; ansName: string | null }[] | null
     title: string | null
     sole_member_name: string | null
+    surface_ans_name: string | null
   }>(
-    `select c.id, c.kind, c.party_id,
+    `select c.id, c.kind, c.party_id, c.surface_ans_name,
             -- 방 자신의 이름이 먼저다. 종전에는 party.title이 유일한 이름 원천이라
             -- 파티 없는 방(C4)은 이름을 못 냈다. 파티 방의 이름은 그대로 파티가
             -- 정한다 - 그쪽이 이름을 바꾸면 방 이름도 따라간다
@@ -272,6 +281,7 @@ export const listMyChannels = async (participantRef: string): Promise<ChannelSum
     partyId: row.party_id,
     agents: row.agents ?? [],
     title: row.title,
+    surfaceAnsName: row.surface_ans_name,
     soleMemberName: row.sole_member_name,
   }))
 }

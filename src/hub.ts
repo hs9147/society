@@ -125,7 +125,12 @@ const menuEnvelope = (
       // **slime은 이 값을 모른다** — `MenuShell`이 읽는 것은 `channelId`·`label`·
       // `kind` 셋뿐이고 나머지는 지나간다. 계약에 칸을 더한 것이 아니라 **우리가
       // 우리 화면에 필요한 값을 우리 봉투에 실은 것**이다.
-      const ansName = channel.agents.length === 1 ? channel.agents[0]?.ansName : undefined
+      // 방이 말한 출처가 먼저다 — `C4`에는 에이전트 구성원이 없다.
+      // **화면이 이 값으로 대리 토큰의 `aud`를 고른다**(`login-host.js`).
+      // 빠뜨리면 방은 열리는데 표면만 조용히 비고, 원인이 화면에 없다.
+      const ansName =
+        channel.surfaceAnsName ??
+        (channel.agents.length === 1 ? channel.agents[0]?.ansName : undefined)
       return {
         channelId: channel.channelId,
         kind: channel.kind,

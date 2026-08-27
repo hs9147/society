@@ -654,6 +654,8 @@ const planWith = async (
     embedName?: string
     /** 조각을 아예 선언하지 않는다 */
     noEmbed?: boolean
+    /** 표면이 카드 여럿을 낸다 — 각자 자기 조각을 들고 */
+    cardsWithOwnEmbeds?: boolean
   },
 ): Promise<unknown> => {
   const server = createServer((request, response) => {
@@ -673,7 +675,12 @@ const planWith = async (
     }
     const body =
       request.url === '/surface'
-        ? {
+        ? options.cardsWithOwnEmbeds === true
+          ? [
+              { title: '첫째', text: '글1', embed: [{ path: '/e', name: '하나' }] },
+              { title: '둘째', text: '글2', embed: [{ path: '/e', name: '둘' }] },
+            ]
+          : {
             title: '표면',
             text: '글',
             ...(options.need === true
@@ -867,5 +874,27 @@ test('우리 주소가 설정되지 않으면 아무것도 들이지 않는다',
   assert.equal(
     await embedUrlOf({ cardUrl: 'localhost', ourOrigin: undefined }),
     null,
+  )
+})
+
+/**
+ * **카드 하나가 API 하나다**(주관자 확정 — *"모든 api가 가능한 카드"*).
+ *
+ * 표면이 여러 장을 내면 장마다 자기 조각이 붙는다. 그리고 **카드가 선언한 조각을
+ * 장마다 덧붙이지 않는다** — 그랬다면 한 화면이 방에 여러 번 뜬다.
+ */
+test('표면이 카드 여럿을 내면 장마다 자기 조각이 붙는다', async () => {
+  const names = await componentNames({ cardUrl: 'localhost', cardsWithOwnEmbeds: true })
+  const ids = names.map(([id]) => id)
+
+  // 장이 둘이므로 번호가 붙는다 — 하나뿐일 때는 붙지 않는다(위 시험들이 그렇다)
+  assert.ok(ids.includes('agent.read.0'), `첫째 장이 없다: ${ids.join(' ')}`)
+  assert.ok(ids.includes('agent.read.1'), `둘째 장이 없다: ${ids.join(' ')}`)
+
+  const embeds = names.filter(([id]) => id.startsWith('agent.embed'))
+  assert.equal(embeds.length, 2, `장마다 하나씩이어야 한다: ${embeds.map(([id]) => id).join(' ')}`)
+  assert.deepEqual(
+    embeds.map(([id]) => id).sort(),
+    ['agent.embed.0.0', 'agent.embed.1.0'],
   )
 })
