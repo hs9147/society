@@ -191,6 +191,22 @@ const fetchImage = async (url: string, bearer?: string): Promise<string | null> 
   }
 }
 
+/**
+ * 그 방 에이전트의 소개문. 없으면 `null`.
+ *
+ * 카드는 이미 읽혀 캐시돼 있으므로 요청이 늘지 않는다(`readCard`).
+ */
+const agentIntro = async (channel: ChannelSummary): Promise<string | null> => {
+  if (channel.kind !== 'C3' || channel.agents.length !== 1) return null
+  const ansName = channel.agents[0]?.ansName
+  if (typeof ansName !== 'string') return null
+  const endpoint = config.agentEndpoints[ansName]
+  if (endpoint === undefined) return null
+  return await readCard(endpoint)
+    .then((card) => card.description)
+    .catch(() => null)
+}
+
 /** 그 방의 에이전트에게서 한 줄을 읽어 온다. 못 읽으면 `null` — **오류가 아니다** */
 const readAgentSurface = async (
   channel: ChannelSummary,
@@ -425,7 +441,13 @@ export const planForChannel = async (
       risk: 'low',
       privacy: 'personal',
     })
-    labels['channel'] = { name: channelName }
+    // **에이전트가 자기를 소개한 한 줄을 함께 낸다.** 방 이름만 있으면 «여기서
+    // 무엇을 할 수 있는지»를 사람이 알 길이 없다 — 특히 아직 아무것도 안 뜬 방에서.
+    //
+    // **에이전트가 쓴 말을 그대로 쓴다.** society가 지어내면 그 에이전트가 스스로
+    // 밝힌 것과 다른 말이 화면에 뜬다(`V-4`).
+    const intro = await agentIntro(channel)
+    labels['channel'] = { name: channelName, ...(intro === null ? {} : { summary: intro }) }
   }
 
   // **그 에이전트가 연 읽기를 한 줄 얹는다.** 못 읽으면 조각이 빠질 뿐 방은 열린다

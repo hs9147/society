@@ -489,6 +489,14 @@ type Card = {
    * 부른다** — 도커 내부 이름은 브라우저에게 존재하지 않는 주소다.
    */
   publicOrigin: string | null
+  /**
+   * 그 에이전트가 자기를 소개하는 한 줄.
+   *
+   * **에이전트가 쓴 말을 그대로 쓴다.** society가 «이 방은 무엇을 하는 곳인가»를
+   * 지어내면 그것은 표면이 사용자 언어를 만드는 것이고(`V-4`), 무엇보다 **그
+   * 에이전트가 스스로 밝힌 것과 다른 말이 화면에 뜬다.**
+   */
+  description: string | null
 }
 const cards = new Map<string, Card>()
 
@@ -506,11 +514,12 @@ export const readCard = async (endpoint: string): Promise<Card> => {
   const url = new URL('/.well-known/agent-card.json', endpoint).toString()
   const card = await fetch(url)
     .then(async (response) => {
-      if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: [], publicOrigin: null }
+      if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: [], publicOrigin: null, description: null }
       const body = (await response.json()) as {
         name?: string
         version?: string
         url?: string
+        description?: string
         capabilities?: {
           extensions?: {
             uri?: string
@@ -537,6 +546,7 @@ export const readCard = async (endpoint: string): Promise<Card> => {
         // **모르는 값은 공개로 읽지 않는다.** `delegated`가 아닌 낱말이 오면
         // 그것은 이 판이 모르는 요구이고, 공개로 떨어뜨리면 **상대가 지키라고 한
         // 것을 무시하는 것**이 된다 — 부르지 않는 편이 맞다
+        description: typeof body.description === 'string' ? body.description : null,
         // 카드의 `url`은 «바깥에서 이 에이전트를 부르는 주소»다. 그 오리진이 곧
         // 브라우저가 볼 수 있는 자리다
         publicOrigin: (() => {
@@ -585,7 +595,7 @@ export const readCard = async (endpoint: string): Promise<Card> => {
             : 'unknown') as Card['surfaceAuth'],
       }
     })
-    .catch(() => ({ id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: [], publicOrigin: null }))
+    .catch(() => ({ id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: [], publicOrigin: null, description: null }))
 
   // **못 읽은 것을 캐시하지 않는다.** 카드가 잠깐 안 열렸다고 그 값을 기억하면
   // 프로세스가 살아 있는 내내 `agentId`·`agentVersion`이 `null`로 남고, 그 자문의
