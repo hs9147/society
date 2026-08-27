@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import type { PoolClient } from 'pg'
 import { pool, transaction } from './db.js'
 import { DomainError } from './errors.js'
 import { spend } from './ledger.js'
+import { joinChannel } from './messaging.js'
 import { assertSpendable } from './party.js'
 
 /**
@@ -97,6 +99,35 @@ export type Employment = { id: string; partyId: string; agentRef: string; charge
  * **에이전트는 계약에서 나온다** — 부르는 쪽이 따로 주지 않는다. 주게 두면
  * 전원이 확인한 계약 하나로 아무도 확인하지 않은 에이전트를 들일 수 있다.
  */
+/**
+ * 그 파티의 방에 에이전트를 넣는다. 방이 없으면 아무것도 하지 않는다.
+ *
+ * **`agent_ref`도 `member_ref`도 참여자 id다** — 계약이 든 값을 그대로 쓴다.
+ * 옮길 것이 없으므로 옮기지 않는다(ANS 이름을 거쳐 가는 길을 한 번 짓다가
+ * 시험이 잡았다 — 계약은 `agent.id`를 든다).
+ *
+ * **사람이 든 계약에는 아무것도 하지 않는다.** `agent_ref`가 늘 에이전트인 것은
+ * 아니다 — 시험이 사람의 참여자 id로 계약을 세우는 자리가 있다. 그때 방에
+ * `agent`로 넣으면 **사람 하나가 두 종류로 방에 있게 된다.**
+ */
+const joinPartyChannel = async (
+  client: PoolClient,
+  partyId: string,
+  agentRef: string,
+): Promise<void> => {
+  const { rows } = await client.query<{ channel_id: string }>(
+    `select c.id as channel_id
+       from channel c
+      where c.party_id = $1 and c.kind = 'C1'
+        and exists (select 1 from participant p where p.id::text = $2 and p.kind = 'agent')
+      limit 1`,
+    [partyId, agentRef],
+  )
+  const found = rows[0]
+  if (!found) return
+  await joinChannel(found.channel_id, 'agent', agentRef, client)
+}
+
 export const hire = async (
   partyId: string,
   contractId: string,
@@ -168,6 +199,21 @@ export const hire = async (
     const { charged } = await spend(client, partyId, contract.unit_price, {
       reason: `employment:${id}`,
     })
+
+    // **고용하면 그 방에 들어온다.** 주관자 확정 — *"채팅 내용은 파티 내
+    // 사용자와 파티에 고용된 에이전트가 공유"*.
+    //
+    // 종전에는 고용이 `employment`에만 남고 방은 그대로였다 — 그래서 «고용된
+    // 에이전트»와 «그 방에 있는 에이전트»가 갈렸고, 파티가 무엇을 말하는지
+    // 그 에이전트는 알 길이 없었다.
+    //
+    // **같은 트랜잭션이다.** 잔고가 모자라 고용이 되돌아가면 참여도 함께
+    // 되돌아간다 — 둘을 나누면 «돈은 안 냈는데 방에는 있는» 상태가 생긴다.
+    //
+    // 파티에 방이 없을 수도 있다(솔로 파티는 등록이 함께 열지만, 그것은 다른
+    // 경로다). 없으면 넣을 자리가 없을 뿐 고용은 유효하다.
+    await joinPartyChannel(client, partyId, contract.agent_ref)
+
     return { id, partyId, agentRef: contract.agent_ref, charged }
   })
 

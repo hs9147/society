@@ -384,6 +384,21 @@ test('고용은 계약 단가만큼 잔고를 줄이고, 모자라면 시작되�
   assert.equal(hired.statusCode, 201)
   assert.equal((hired.json() as { charged: number }).charged, 7)
 
+  // **고용하면 그 방에 들어온다** — 주관자 확정: *"채팅 내용은 파티 내 사용자와
+  // 파티에 고용된 에이전트가 공유"*. 고용이 `employment`에만 남으면 «고용된
+  // 에이전트»와 «그 방에 있는 에이전트»가 갈리고, 파티가 무엇을 말하는지
+  // 그 에이전트는 알 길이 없다.
+  {
+    const { rows } = await pool.query<{ member_kind: string }>(
+      `select m.member_kind
+         from channel c join channel_member m on m.channel_id = c.id
+        where c.party_id = $1 and c.kind = 'C1' and m.member_ref = $2 and m.left_at is null`,
+      [partyId, agent.id],
+    )
+    assert.equal(rows.length, 1, '고용된 에이전트가 파티 방에 없다')
+    assert.equal(rows[0]?.member_kind, 'agent')
+  }
+
   const balance = (
     await app.inject({
       method: 'GET',
