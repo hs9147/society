@@ -1087,3 +1087,43 @@ test('스카웃 넷은 단가가 등재된 에이전트만 내고, 파티가 정
     kind: 'contract.create', partyId: party.partyId, agentRef: agent, mode: 'consult',
   })
 })
+
+/**
+ * **말한 것이 카드를 바꾸는데, 바뀐 화면만으로는 왜 바뀌었는지 알 수 없다.**
+ *
+ * 주관자 확정 — *"사용자 채팅에 society가 상단에 응답하고 채널의 카드에 반영"*.
+ */
+test('말하면 society가 카드 위에서 무엇을 반영했는지 답한다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const { rows } = await pool.query<{ id: string }>("select id from channel where kind = 'C4'")
+  const guild = rows[0]
+  assert.ok(guild)
+
+  const who = randomUUID()
+  await pool.query("insert into participant (id, kind, display_name) values ($1,'person','말하는이')", [who])
+
+  const room = (surface: string | null) =>
+    ({ channelId: guild.id, kind: 'C4', partyId: null, title: 'aguild', soleMemberName: null,
+      agents: [], surfaceAnsName: surface }) as unknown as Parameters<typeof planForChannel>[0]
+
+  const namesOf = async (channel: Parameters<typeof planForChannel>[0], ask?: string) =>
+    (((await planForChannel(channel, undefined, undefined, who, undefined, ask))
+      ?.plan as { components?: { accessibility?: { name?: string } }[] })?.components ?? [])
+      .map((c) => c.accessibility?.name ?? '')
+
+  // 말이 없으면 답할 것도 없다.
+  assert.ok(!(await namesOf(room('guild.watch.v1'))).includes('말씀하신 것을 반영했습니다'))
+
+  const answered = await namesOf(room('guild.watch.v1'), '라이선스 만료된 거')
+  assert.ok(
+    answered.includes('말씀하신 것을 반영했습니다'),
+    `답이 없다: ${answered.join(' / ')}`,
+  )
+
+  // **표면이 없는 방에서는 내지 않는다** — 반영할 곳이 없다.
+  assert.ok(!(await namesOf(room(null), '라이선스')).includes('말씀하신 것을 반영했습니다'))
+})

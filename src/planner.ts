@@ -157,6 +157,9 @@ const PARTY_JOIN_ROLE = 'party.join'
 const CONFIRM_ROLE = 'contract.pending'
 const CONFIRM_ACTION = 'confirm'
 
+/** society가 «무엇을 반영했는지» 답하는 자리 — 카드 위. */
+const ASK_ECHO_ROLE = 'ask.echo' 
+
 /** 스카웃 넷 — 계약할 수 있는 에이전트와 그 단가. */
 const SCOUT_ROLE = 'scout'
 const HIRE_ROLE = 'scout.hire'
@@ -624,6 +627,36 @@ export const planForChannel = async (
     // 밝힌 것과 다른 말이 화면에 뜬다(`V-4`).
     const intro = await agentIntro(channel)
     labels['channel'] = { name: channelName, ...(intro === null ? {} : { summary: intro }) }
+  }
+
+  // **society가 답한다 — 카드 위에서**(주관자 확정, 2026-08-28).
+  //
+  // 말한 것이 카드를 바꾸는데, **바뀐 화면만으로는 왜 바뀌었는지 알 수 없다.**
+  // 무엇을 반영했는지 society가 그 자리에서 말한다.
+  //
+  // **내용을 해석하지 않는다.** 무엇이 골라졌는지는 상대가 카드로 말하고,
+  // society는 «당신이 한 말을 이 방에 반영했다»까지만 말한다 — 두 곳이 같은
+  // 것을 말하면 곧 갈린다.
+  //
+  // 표면이 없는 방에서는 내지 않는다 — 반영할 곳이 없다.
+  const hasSurface =
+    channel.surfaceAnsName !== null ||
+    (channel.kind === 'C3' && channel.agents.length === 1)
+  const said = ask?.trim()
+  if (hasSurface && said !== undefined && said !== '') {
+    components.push({
+      role: ASK_ECHO_ROLE,
+      contentRef: `artifact://society/channel/${channel.channelId}/ask`,
+      risk: 'low',
+      // 그 사람이 한 말이고 그 사람의 화면에만 반영된다
+      privacy: 'personal',
+    })
+    labels[ASK_ECHO_ROLE] = {
+      name: '말씀하신 것을 반영했습니다',
+      // **되돌리는 길을 함께 적는다.** 좁혀 놓고 푸는 법을 안 적으면 사람이
+      // 방을 잘못 연 줄 안다.
+      summary: `「${said}」\n다른 것을 말하면 다시 고릅니다.`,
+    }
   }
 
   // **그 에이전트가 연 읽기를 한 줄 얹는다.** 못 읽으면 조각이 빠질 뿐 방은 열린다
