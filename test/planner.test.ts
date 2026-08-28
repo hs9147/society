@@ -1116,14 +1116,23 @@ test('말하면 society가 카드 위에서 무엇을 반영했는지 답한다'
       .map((c) => c.accessibility?.name ?? '')
 
   // 말이 없으면 답할 것도 없다.
-  assert.ok(!(await namesOf(room('guild.watch.v1'))).includes('말씀하신 것을 반영했습니다'))
+  assert.ok(!(await namesOf(room('guild.watch.v1'))).includes('society가 한 일'))
 
-  const answered = await namesOf(room('guild.watch.v1'), '라이선스 만료된 거')
-  assert.ok(
-    answered.includes('말씀하신 것을 반영했습니다'),
-    `답이 없다: ${answered.join(' / ')}`,
+  const answered = await planForChannel(
+    room('guild.watch.v1'), undefined, undefined, who, undefined, '라이선스 만료된 거',
   )
+  // slime은 `summary`를 `accessibility`가 아니라 **`text[]`**로 낸다.
+  const echo = ((answered?.plan as {
+    components?: { accessibility?: { name?: string }; text?: string[] }[]
+  })?.components ?? []).find((c) => c.accessibility?.name === 'society가 한 일')
+  assert.ok(echo, 'society의 답이 없다')
+  const told = (echo.text ?? []).join(' ')
+
+  // **무엇을 했고 어떻게 되었는지** — 둘 다 있어야 한다.
+  assert.match(told, /전했습니다/, `한 일이 없다: ${told}`)
+  // 이 시험에서는 상대에 닿지 못한다 — 그것도 «어떻게 되었는지»다.
+  assert.match(told, /받지 못했습니다|낼 카드가 없다|장이 왔습니다/, `결과가 없다: ${told}`)
 
   // **표면이 없는 방에서는 내지 않는다** — 반영할 곳이 없다.
-  assert.ok(!(await namesOf(room(null), '라이선스')).includes('말씀하신 것을 반영했습니다'))
+  assert.ok(!(await namesOf(room(null), '라이선스')).includes('society가 한 일'))
 })

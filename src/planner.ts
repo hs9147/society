@@ -280,8 +280,10 @@ const readAgentSurface = async (
   delegatedToken?: string,
   /** 그 사람이 방금 한 말. **카드 선정의 입력이지 자문이 아니다.** */
   ask?: string,
-): Promise<{ personal: boolean; cards: SurfaceCard[] }> => {
-  const none = { personal: false, cards: [] as SurfaceCard[] }
+): Promise<{ personal: boolean; cards: SurfaceCard[]; reached: boolean }> => {
+  // **«못 읽었다»와 «낼 것이 없다»는 다른 말이다.** 사람에게 그 둘은 전혀 다른
+  // 상황이고(고장인가 / 없는 건가), 화면이 같은 말을 하면 어느 쪽인지 모른다.
+  const none = { personal: false, cards: [] as SurfaceCard[], reached: false }
   // **표면의 출처는 둘이다.**
   //
   //   구성원이 낸다   `C3` — «나와 그 에이전트»의 방. 상대가 곧 구성원이다
@@ -396,7 +398,7 @@ const readAgentSurface = async (
     cards.push({ name: one.title, text: one.text, ...(need === undefined ? {} : { need }), embeds })
   }
 
-  return { personal: delegated, cards }
+  return { personal: delegated, cards, reached: true }
 }
 
 /**
@@ -643,7 +645,11 @@ export const planForChannel = async (
     channel.surfaceAnsName !== null ||
     (channel.kind === 'C3' && channel.agents.length === 1)
   const said = ask?.trim()
-  if (hasSurface && said !== undefined && said !== '') {
+  const answering = hasSurface && said !== undefined && said !== ''
+  if (answering) {
+    // **자리는 지금 잡고 말은 나중에 채운다.** 결과를 알려면 표면을 읽어야
+    // 하는데, 그 뒤에 밀면 답이 카드 아래로 내려간다 — 조각의 순서가 곧
+    // 화면의 순서다. `labels`는 표라서 순서와 무관하다.
     components.push({
       role: ASK_ECHO_ROLE,
       contentRef: `artifact://society/channel/${channel.channelId}/ask`,
@@ -651,16 +657,37 @@ export const planForChannel = async (
       // 그 사람이 한 말이고 그 사람의 화면에만 반영된다
       privacy: 'personal',
     })
-    labels[ASK_ECHO_ROLE] = {
-      name: '말씀하신 것을 반영했습니다',
-      // **되돌리는 길을 함께 적는다.** 좁혀 놓고 푸는 법을 안 적으면 사람이
-      // 방을 잘못 연 줄 안다.
-      summary: `「${said}」\n다른 것을 말하면 다시 고릅니다.`,
-    }
   }
 
   // **그 에이전트가 연 읽기를 한 줄 얹는다.** 못 읽으면 조각이 빠질 뿐 방은 열린다
   const surface = await readAgentSurface(channel, delegatedToken, ask)
+
+  if (answering) {
+    // **무엇을 했고 어떻게 되었는지**(주관자 확정, 2026-08-28).
+    //
+    // society는 자기가 한 일을 안다 — 누구에게 전했고 무엇이 돌아왔는지.
+    // **내용은 여전히 해석하지 않는다**: 몇 장이 왔는지는 사실이고, 그 카드가
+    // 무엇인지는 카드가 스스로 말한다.
+    // **메뉴가 쓰는 이름을 그대로 쓴다.** `guild.watch.v1` 같은 등록명은
+    // 계약값이지 사람이 부르는 말이 아니고(`V-4`), 같은 방이 메뉴에서와
+    // 여기서 다르게 불리면 사용자는 두 곳으로 읽는다.
+    const to = channelName ?? '상대'
+    const outcome = !surface.reached
+      ? '답을 받지 못했습니다. 잠시 뒤 다시 말씀해 주세요.'
+      : surface.cards.length === 0
+        ? '낼 카드가 없다고 답했습니다.'
+        : `카드 ${surface.cards.length}장이 왔습니다.`
+
+    labels[ASK_ECHO_ROLE] = {
+      name: 'society가 한 일',
+      // **되돌리는 길을 함께 적는다.** 좁혀 놓고 푸는 법을 안 적으면 사람이
+      // 방을 잘못 연 줄 안다.
+      summary:
+        `「${said}」를 ${to}에 전했습니다.\n` +
+        `${outcome}\n` +
+        '다른 것을 말하면 다시 고릅니다.',
+    }
+  }
 
   // **카드 하나가 API 하나다.** 에이전트가 그때그때 낼 것을 정하고, society는
   // 그것을 순서대로 조각으로 옮긴다 — 무엇을 낼지 짐작하지 않는다.
