@@ -908,15 +908,19 @@ test('표면이 카드 여럿을 내면 장마다 자기 조각이 붙는다', a
  * 주관자 확정 — *"society 자체도 채널에 포함"* · ***"사람을 찾지 않고 파티를
  * 만들거나 파티에 들어간다."***
  */
-test('society 방은 파티 만들기와 들어갈 파티를 낸다', async (t) => {
+test('길드 방에서 파티를 만들고 들어간다 — 내 파티는 개인 공간에', async (t) => {
   if (CORE === undefined || CORE === '') {
     t.skip('SLIME_CORE_PATH 없음')
     return
   }
 
-  const { rows } = await pool.query<{ id: string }>("select id from channel where kind = 'C0'")
-  const home = rows[0]
+  const { rows } = await pool.query<{ id: string; kind: string }>(
+    "select id, kind from channel where kind in ('C0', 'C4')",
+  )
+  const home = rows.find((row) => row.kind === 'C0')
+  const guild = rows.find((row) => row.kind === 'C4')
   assert.ok(home, 'society 방이 없다 — 030 마이그레이션이 돌지 않았다')
+  assert.ok(guild, '길드 방이 없다')
 
   // 남이 연 파티에 빈 역할이 하나 있다.
   const owner = randomUUID()
@@ -935,16 +939,28 @@ test('society 방은 파티 만들기와 들어갈 파티를 낸다', async (t) 
     [viewer],
   )
 
-  const summary = { channelId: home.id, kind: 'C0', partyId: null, title: 'society',
-    soleMemberName: null, agents: [], surfaceAnsName: null } as unknown as Parameters<typeof planForChannel>[0]
+  const roomOf = (id: string, kind: string, title: string) =>
+    ({ channelId: id, kind, partyId: null, title, soleMemberName: null, agents: [],
+      surfaceAnsName: null }) as unknown as Parameters<typeof planForChannel>[0]
+
+  const namesOf = (plan: Awaited<ReturnType<typeof planForChannel>>) =>
+    ((plan?.plan as { components?: { accessibility?: { name?: string } }[] })?.components ?? [])
+      .map((c) => c.accessibility?.name ?? '')
+
+  // **파티 창설·가입은 길드에서** — 결합이 일어나는 자리는 모집단이다.
+  const summary = roomOf(guild.id, 'C4', 'aguild')
   const planned = await planForChannel(summary, undefined, undefined, viewer)
   assert.ok(planned !== null)
-
-  const names = ((planned.plan as { components?: { accessibility?: { name?: string } }[] })
-    .components ?? []).map((c) => c.accessibility?.name ?? '')
+  const names = namesOf(planned)
   assert.ok(names.includes('파티 만들기'), `파티 만들기가 없다: ${names.join(' / ')}`)
-  assert.ok(names.includes('내 파티'), `내 파티가 없다: ${names.join(' / ')}`)
   assert.ok(names.includes('들어갈 파티'), `들어갈 파티가 없다: ${names.join(' / ')}`)
+  assert.ok(!names.includes('내 파티'), `내 파티가 길드 방에 있다: ${names.join(' / ')}`)
+
+  // **기본 채널은 개인 공간** — 내가 어디에 속했는가가 거기 선다.
+  const homePlan = await planForChannel(roomOf(home.id, 'C0', 'society'), undefined, undefined, viewer)
+  const homeNames = namesOf(homePlan)
+  assert.ok(homeNames.includes('내 파티'), `내 파티가 없다: ${homeNames.join(' / ')}`)
+  assert.ok(!homeNames.includes('파티 만들기'), `창설이 개인 공간에 있다: ${homeNames.join(' / ')}`)
 
   // **빈 역할마다 버튼 하나다** — 파티 단위로 두면 어느 자리에 들어가는지를
   // 사람이 고를 수 없다. `lead`는 찼으므로 이 파티에서는 `design` 하나뿐이다.

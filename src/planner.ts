@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { config } from './config.js'
 import { framable, readCard } from './gateway.js'
-import type { ChannelSummary } from './messaging.js'
+import type { ChannelKind, ChannelSummary } from './messaging.js'
 import { getParty, type PartyState,
   listMyParties,
   listOpenParties,
@@ -297,8 +297,18 @@ const readAgentSurface = async (
   const delegated = card.surfaceAuth === 'delegated'
   if (delegated && delegatedToken === undefined) return none
 
+  // **방이 파티의 것이면 그 파티를 함께 묻는다.**
+  //
+  // 상대는 그 사람이 든 파티를 여럿 알 수 있고, 그중 **이 방의 것**만 내야
+  // 한다. 방이 이미 아는 사실이라 society가 짐작하지 않는다.
+  //
+  // 카드가 밝힌 경로에 질의를 얹는다 — 경로 자체를 바꾸지 않으므로 이 인자를
+  // 모르는 상대는 종전대로 전부 낸다.
+  const surfaceUrl = new URL(`${origin}${card.surfacePath}`)
+  if (channel.partyId !== null) surfaceUrl.searchParams.set('party', channel.partyId)
+
   const body = await fetchJson(
-    `${origin}${card.surfacePath}`,
+    surfaceUrl.toString(),
     delegated ? delegatedToken : undefined,
   )
   if (body === null) return none
@@ -507,6 +517,23 @@ export type ChannelPlan = { plan: unknown; actions: Map<string, ChannelAction> }
  * @returns 계획(`contracts/ui-plan.schema.json`)과 `actionId → 전이 대상` 표.
  *          `core`가 없거나 막히면 `null`
  */
+/**
+ * **그 방이 개인 공간인가 공동 공간인가**(주관자 확정, 2026-08-28 —
+ * *"기본 채널은 개인 공간. 파티 채널은 공동 공간으로 한다."*).
+ *
+ *   개인 공간   `C0` society 자신의 방 · `C3` 나와 그 에이전트
+ *   공동 공간   `C1` 파티 방 · `C4` 길드 방
+ *
+ * **이 값이 화면의 취급을 가른다** — `personal`이면 렌더러가 가릴 수 있는
+ * 것으로 다루고 공유를 막는다.
+ *
+ * **읽은 방법이 아니라 방의 성격에서 온다.** 종전에는 «대리로 읽었으면
+ * personal»이었는데, 파티 방에서는 그것이 틀린다 — 두 사람이 각자의 자격으로
+ * 읽어도 **나오는 것은 그 파티의 것**이지 각자의 것이 아니다. 공동 공간에서
+ * 그 자료를 personal로 표시하면 **같이 보라고 만든 방의 내용을 가려 버린다.**
+ */
+const isShared = (kind: ChannelKind): boolean => kind === 'C1' || kind === 'C4'
+
 export const planForChannel = async (
   channel: ChannelSummary,
   device: DeviceView = WEB,
@@ -564,7 +591,7 @@ export const planForChannel = async (
       // **이 칸이 화면의 취급을 가른다**(가림·공유 가능 여부). 대리로 읽은 것은
       // 그 사람의 것이므로 `personal`이고, 공개 표면은 `public`이다
       risk: 'low',
-      privacy: surface.personal ? 'personal' : 'public',
+      privacy: isShared(channel.kind) ? 'public' : surface.personal ? 'personal' : 'public',
     })
     labels[readRole] = { name: entry.name, summary: entry.text }
 
@@ -577,7 +604,7 @@ export const planForChannel = async (
         role,
         contentRef: `artifact://society/channel/${channel.channelId}/agent-embed${at}/${index}`,
         risk: 'low',
-        privacy: surface.personal ? 'personal' : 'public',
+        privacy: isShared(channel.kind) ? 'public' : surface.personal ? 'personal' : 'public',
         // **«들일 수 있다»만 말한다.** 실제로 들일지는 계획기가 정한다 —
         // 워치·글래스에 웹페이지를 띄우면 화면이 통째로 어긋난다.
         //
@@ -612,7 +639,7 @@ export const planForChannel = async (
       // **초안으로는 저장하는** 모순이 된다
       compose: surface.personal ? 'notPersisted' : 'persisted',
       risk: 'low',
-      privacy: surface.personal ? 'personal' : 'public',
+      privacy: isShared(channel.kind) ? 'public' : surface.personal ? 'personal' : 'public',
     })
     labels[inputRole] = {
       name: entry.need.name,
@@ -628,7 +655,7 @@ export const planForChannel = async (
       // Hub가 토큰을 들고 있으면 15분 뒤 조용히 낡는다
       byHost: true,
       risk: 'low',
-      privacy: surface.personal ? 'personal' : 'public',
+      privacy: isShared(channel.kind) ? 'public' : surface.personal ? 'personal' : 'public',
     })
     labels[submitRole] = { name: '보내기', actions: { [AGENT_SUBMIT_ACTION]: '보내기' } }
   })
@@ -648,7 +675,16 @@ export const planForChannel = async (
   // **사람 목록이 없다.** 파티가 목록에 서고 사람이 그 자리에 들어간다 — 그
   // 반대가 아니다. 그래서 이 방에는 남의 이름을 찾는 자리가 없고, 가명을 두기로
   // 한 판단(`pseudonym.ts`)과도 어긋나지 않는다.
-  if (channel.kind === 'C0' && viewer !== undefined) {
+  // **파티 창설·가입은 길드에서 한다**(주관자 확정, 2026-08-28). 길드는
+  // *"파티 형성이 일어나는 모집단"*이고(chofam §14.2), 만들고 들어가는 것이
+  // 곧 그 형성이다 — society 자신의 방에 두었던 것을 옮긴다.
+  //
+  // **내 파티는 남는다.** 그것은 결합이 아니라 «내가 어디에 속했는가»이고,
+  // 기본 채널이 개인 공간이므로 그 자리다.
+  const forming = channel.kind === 'C4' && viewer !== undefined
+  const mineHere = channel.kind === 'C0' && viewer !== undefined
+
+  if (forming) {
     // 1. 파티 만들기 — 이름을 적고 보낸다.
     components.push({
       role: PARTY_CREATE_ROLE,
@@ -670,29 +706,16 @@ export const planForChannel = async (
       risk: 'low',
       privacy: 'personal',
     })
+    // **조각 이름을 비운다.** 버튼의 말이 이미 «만들기»라, 조각에도 같은 이름을
+    // 주면 화면에 「만들기 / 만들기」가 나란히 뜬다 — 프레임 카드에서 제목이
+    // 둘 뜬 것과 같은 자리다(실측).
     labels[PARTY_CREATE_SUBMIT_ROLE] = {
-      name: '만들기',
+      name: '',
       actions: { [PARTY_CREATE_ACTION]: '만들기' },
     }
     roomActions.set(`${PARTY_CREATE_SUBMIT_ROLE}.${PARTY_CREATE_ACTION}`, { kind: 'party.create' })
 
-    // 2. 내 파티 — 고르면 그 방으로 간다.
-    const mine = await listMyParties(viewer)
-    components.push({
-      role: MY_PARTIES_ROLE,
-      contentRef: `artifact://society/channel/${channel.channelId}/my-parties`,
-      risk: 'low',
-      privacy: 'personal',
-    })
-    labels[MY_PARTIES_ROLE] = {
-      name: '내 파티',
-      summary:
-        mine.length === 0
-          ? '아직 든 파티가 없습니다.'
-          : mine.map(partyLine).join('\n'),
-    }
-
-    // 3. 들어갈 파티 — 빈 역할마다 버튼 하나.
+    // 2. 들어갈 파티 — 빈 역할마다 버튼 하나.
     //
     // **버튼이 역할 단위다.** 파티 단위로 두면 «어느 자리에 들어가는가»를
     // 사람이 고를 수 없고, 그것은 그 사람이 무엇을 맡는지가 사후에 정해진다는 뜻이다.
@@ -740,6 +763,25 @@ export const planForChannel = async (
         })
       })
     })
+  }
+
+  // **기본 채널은 개인 공간이다**(주관자 확정, 2026-08-28). 그래서 «내가 어디에
+  // 속했는가»가 여기 선다 — 결합은 길드에서 일어나고, 그 결과는 내 것이다.
+  if (mineHere) {
+    const mine = await listMyParties(viewer)
+    components.push({
+      role: MY_PARTIES_ROLE,
+      contentRef: `artifact://society/channel/${channel.channelId}/my-parties`,
+      risk: 'low',
+      privacy: 'personal',
+    })
+    labels[MY_PARTIES_ROLE] = {
+      name: '내 파티',
+      summary:
+        mine.length === 0
+          ? '아직 든 파티가 없습니다. 길드에서 파티를 만들거나 모집 중인 파티에 들어갈 수 있습니다.'
+          : mine.map(partyLine).join('\n'),
+    }
   }
 
   // **`semanticRole`별로 묶는다.** 위험도가 그 단위로 갈리기 때문이다 —
