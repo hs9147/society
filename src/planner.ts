@@ -275,6 +275,8 @@ const readAgentSurface = async (
    * 「쓰고 버린다」가 아니라 **둘 곳이 없다**는 편이 잊을 자리가 없다.
    */
   delegatedToken?: string,
+  /** 그 사람이 방금 한 말. **카드 선정의 입력이지 자문이 아니다.** */
+  ask?: string,
 ): Promise<{ personal: boolean; cards: SurfaceCard[] }> => {
   const none = { personal: false, cards: [] as SurfaceCard[] }
   // **표면의 출처는 둘이다.**
@@ -319,6 +321,18 @@ const readAgentSurface = async (
   // 모르는 상대는 종전대로 전부 낸다.
   const surfaceUrl = new URL(`${origin}${card.surfacePath}`)
   if (channel.partyId !== null) surfaceUrl.searchParams.set('party', channel.partyId)
+
+  // **채팅이 카드 선정의 입력이다**(주관자 확정, 2026-08-28) — *"채팅은 해당
+  // 채널의 카드 선택에 대한 내용"*.
+  //
+  // **자문이 아니다.** 자문은 에이전트에게 일을 시키고 값을 치르는 것이고,
+  // 이것은 «무엇을 보여 달라»다 — 그 방에서 이미 볼 수 있는 것 중에서 고르는
+  // 일이라 **에이전트의 과금이 없다.**
+  //
+  // **society가 해석하지 않는다.** 사람이 쓴 말을 그대로 넘기고, 무엇을 낼지는
+  // 상대가 정한다(그쪽에 선정 알고리즘이 있다). society가 낱말을 골라 읽으면
+  // 그 해석이 상대의 것과 갈린다.
+  if (ask !== undefined && ask.trim() !== '') surfaceUrl.searchParams.set('ask', ask.trim())
 
   const body = await fetchJson(
     surfaceUrl.toString(),
@@ -575,6 +589,13 @@ export const planForChannel = async (
    * 사실이 아니기 때문이다 — 다른 기기에서 열면 거기서 다시 고른다.
    */
   chosenParty?: string,
+  /**
+   * 그 사람이 이 방에서 방금 한 말 — **카드를 무엇으로 볼지의 입력.**
+   *
+   * 연결에만 산다(`hub.ts`). 저장하지 않는 이유는 그것이 «지금 보고 싶은
+   * 것»이지 사실이 아니기 때문이다 — 다시 열면 그 방의 기본 카드로 돌아온다.
+   */
+  ask?: string,
 ): Promise<ChannelPlan | null> => {
   const slime = core()
   if (slime === null) return null
@@ -606,7 +627,7 @@ export const planForChannel = async (
   }
 
   // **그 에이전트가 연 읽기를 한 줄 얹는다.** 못 읽으면 조각이 빠질 뿐 방은 열린다
-  const surface = await readAgentSurface(channel, delegatedToken)
+  const surface = await readAgentSurface(channel, delegatedToken, ask)
 
   // **카드 하나가 API 하나다.** 에이전트가 그때그때 낼 것을 정하고, society는
   // 그것을 순서대로 조각으로 옮긴다 — 무엇을 낼지 짐작하지 않는다.

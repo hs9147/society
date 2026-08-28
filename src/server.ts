@@ -518,7 +518,15 @@ export const buildServer = (): FastifyInstance => {
     if (isNonEmptyString(body['input'])) {
       await submitToSurface(body['ansName'], body['delegatedToken'], body['input'])
     }
-    await replanForParticipant(actor, channelId, body['delegatedToken'])
+    // **말한 것이 카드 선정의 입력이다**(주관자 확정) — 자문이 아니라
+    // «무엇을 보여 달라»다. 토큰과 함께 와야 하므로 이 문으로 온다:
+    // 대리 토큰은 15분이라 저장하지 않고, 필요할 때 화면이 새로 받아 온다.
+    await replanForParticipant(
+      actor,
+      channelId,
+      body['delegatedToken'],
+      isNonEmptyString(body['ask']) ? body['ask'] : undefined,
+    )
     return reply.code(204).send()
   })
 

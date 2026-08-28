@@ -278,6 +278,13 @@ type Connection = {
    */
   chosenParty: string | undefined
   /**
+   * 이 방에서 방금 한 말 — **카드를 무엇으로 볼지의 입력**(주관자 확정).
+   *
+   * 연결에만 산다. «지금 보고 싶은 것»이지 사실이 아니라 저장하지 않는다 —
+   * 다시 열면 그 방의 기본 카드로 돌아온다.
+   */
+  ask: string | undefined
+  /**
    * 이 연결이 붙어 있는 기기. **`slime.channel.select`가 싣고 온다.**
    *
    * 말하지 않으면 웹으로 본다 — 종전에는 모든 연결이 그랬다. 이 값으로
@@ -325,6 +332,7 @@ const pushPlanTo = async (
           delegatedToken,
           connection.participantId,
           connection.chosenParty,
+          connection.ask,
         )
   connection.actions = planned?.actions ?? new Map()
   if (planned === null) return
@@ -428,12 +436,17 @@ export const replanForParticipant = async (
   participantId: string,
   channelId: string,
   delegatedToken: string,
+  /** 그 사람이 방금 한 말 — **카드 선정의 입력.** 안 주면 앞서 한 말을 그대로 쓴다. */
+  ask?: string,
 ): Promise<void> => {
   await Promise.all(
     [...connections]
       .filter((c) => c.participantId === participantId && c.channelId === channelId)
       .map(async (connection) => {
         try {
+          // **말은 연결에 남는다.** 다음 재계획에도 같은 것을 보여 주려면
+          // 그때마다 다시 받을 수 없다 — 토큰과 달리 이것은 비밀이 아니다.
+          if (ask !== undefined) connection.ask = ask
           await pushPlanTo(connection, channelId, delegatedToken)
         } catch {
           // 한 연결에서 던져도 나머지 화면은 갱신된다 — `replanChannel`과 같은 규율
@@ -482,6 +495,7 @@ export const attachHub = (app: FastifyInstance): void => {
           channelId: null,
           actions: new Map(),
           chosenParty: undefined,
+          ask: undefined,
           device: undefined,
         }
         connections.add(connection)
@@ -562,6 +576,9 @@ export const attachHub = (app: FastifyInstance): void => {
 
             if (envelope.type === 'slime.channel.select') {
               connection.channelId = channelId
+              // **방을 바꾸면 비운다.** 앞 방에 한 말이 새 방의 카드를 고르면
+              // 사람은 왜 그렇게 보이는지 알 길이 없다.
+              connection.ask = undefined
               // **기기는 고를 때마다 다시 받는다.** 연결 하나가 기기를 바꾸지는
               // 않지만, 첫 봉투를 따로 두면 **그 봉투를 안 보내는 클라이언트가
               // 조용히 웹이 된다** — 고르기와 한 자리에 두면 늘 함께 온다.
@@ -686,6 +703,14 @@ export const attachHub = (app: FastifyInstance): void => {
                 fail(error instanceof DomainError ? error.message : '메시지를 넣지 못했다')
                 return
               }
+              // **말한 것이 카드 선정의 입력이 된다**(주관자 확정) — *"채팅은
+              // 해당 채널의 카드 선택에 대한 내용"*. 자문이 아니므로 그 에이전트의
+              // 과금이 없다: 그 방에서 이미 볼 수 있는 것 중에서 고를 뿐이다.
+              //
+              // **낸 사람에게만 반영한다.** 같은 방의 다른 사람이 보는 카드까지
+              // 바뀌면 «내가 안 한 말로 내 화면이 바뀐다»가 된다.
+              connection.ask = body
+
               const appended: Envelope = {
                 id: nextId('msg'),
                 type: 'slime.channel.message',
@@ -703,6 +728,12 @@ export const attachHub = (app: FastifyInstance): void => {
               }
               push(appended)
               broadcast(channelId, appended, connection)
+
+              // **여기서 다시 그리지 않는다.** 상대의 표면을 읽으려면 대리
+              // 토큰이 필요한데 Hub는 그것을 들고 있지 않다(15분이라 저장하지
+              // 않는다). 화면이 새 토큰과 함께 `POST /delegate`로 다시 온다 —
+              // 그때 `ask`가 실린다. 여기서 토큰 없이 다시 그리면 **표면을 못 읽어
+              // 카드가 통째로 사라진다**(실측으로 그렇게 났다).
               return
             }
           })()
