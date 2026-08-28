@@ -695,3 +695,55 @@ const listPartyCards = async (
     }
   })
 }
+
+/**
+ * **내가 아직 확인하지 않은 이 파티의 계약.**
+ *
+ * 고용은 *"역할 보유자 전원이 그 계약을 확인"*해야 열린다(`hire`). 그런데
+ * **계약이 생겼다는 사실이 다른 사람 화면에 뜨는 경로가 없었다** — 만든 사람만
+ * 알고, 나머지는 모르고, 고용은 영영 409였다. 이 조회가 그 자리다.
+ *
+ * **`Contracting`으로 좁힌다.** `confirm`이 그 상태에서만 열리므로, 다른
+ * 상태에서 목록에 내면 **누르면 반드시 409인 버튼**을 그리는 셈이다.
+ *
+ * **역할 보유자가 아니면 빈 목록이다** — 확인은 역할 보유자의 것이고,
+ * 그 판정은 `confirm`이 다시 한다. 여기서 거르는 것은 «보여줄 것»을 고르는
+ * 일이지 권한 판정이 아니다.
+ */
+export type PendingConfirmation = {
+  contractId: string
+  agentRef: string | null
+  unitPrice: number | null
+}
+
+export const listPendingConfirmations = async (
+  partyId: string,
+  participantId: string,
+): Promise<PendingConfirmation[]> => {
+  const { rows } = await pool.query<{
+    id: string
+    agent_ref: string | null
+    unit_price: number | null
+  }>(
+    `select c.id, c.agent_ref, c.unit_price
+       from contract_ref c
+       join party p on p.id = c.party_id and p.state = 'Contracting'
+      where c.party_id = $1
+        and exists (
+          select 1 from party_role r
+           where r.party_id = c.party_id and r.filled_by = $2
+        )
+        and not exists (
+          select 1 from party_confirmation f
+           where f.party_id = c.party_id and f.participant_ref = $2
+             and f.contract_id = c.id
+        )
+      order by c.created_at, c.id`,
+    [partyId, participantId],
+  )
+  return rows.map((row) => ({
+    contractId: row.id,
+    agentRef: row.agent_ref,
+    unitPrice: row.unit_price,
+  }))
+}

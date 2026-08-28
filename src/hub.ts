@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import type { WebSocket } from '@fastify/websocket'
 import { resolveActor } from './auth.js'
 import { DomainError } from './errors.js'
-import { createParty, fillRole, setPartyTitle, transition } from './party.js'
+import { confirm, createParty, fillRole, setPartyTitle, transition } from './party.js'
 import { type ChannelAction, type DeviceView, labelOf, planForChannel } from './planner.js'
 import {
   type ChannelSummary,
@@ -143,6 +143,13 @@ const runRoomAction = async (
     // **이름은 마지막이다.** `setPartyTitle`이 역할 보유자만 허용한다 —
     // 들어가기 전에 부르면 403이다.
     await setPartyTitle(partyId, title, participantId)
+    return
+  }
+
+  if (action.kind === 'contract.confirm') {
+    // **판정을 여기서 다시 하지 않는다.** `confirm()`이 상태(`Contracting`)와
+    // 역할 보유 여부를 이미 본다 — Hub에서 한 번 더 보면 규칙이 두 곳에서 갈린다.
+    await confirm(action.partyId, participantId, action.contractId)
     return
   }
 

@@ -3,10 +3,13 @@ import { createRequire } from 'node:module'
 import { config } from './config.js'
 import { framable, readCard } from './gateway.js'
 import type { ChannelKind, ChannelSummary } from './messaging.js'
-import { getParty, type PartyState,
+import {
+  getParty,
   listMyParties,
   listOpenParties,
+  listPendingConfirmations,
   type PartyCard,
+  type PartyState,
 } from './party.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
@@ -148,6 +151,10 @@ const PARTY_CREATE_ACTION = 'create'
 const MY_PARTIES_ROLE = 'party.mine'
 const OPEN_PARTIES_ROLE = 'party.open'
 const PARTY_JOIN_ROLE = 'party.join'
+
+/** 확인 대기 — 고용이 열리려면 역할 보유자 전원이 눌러야 한다. */
+const CONFIRM_ROLE = 'contract.pending'
+const CONFIRM_ACTION = 'confirm' 
 /**
  * 들어가기 버튼의 행동 이름 — **버튼마다 다르다.**
  *
@@ -494,6 +501,8 @@ export type ChannelAction =
   | { kind: 'party.join'; partyId: string; roleKey: string }
   /** 그 파티를 «지금 파티»로 삼는다. 연결에만 남고 저장되지 않는다. */
   | { kind: 'party.select'; partyId: string }
+  /** 그 계약을 확인한다. **고용이 열리려면 역할 보유자 전원이 눌러야 한다.** */
+  | { kind: 'contract.confirm'; partyId: string; contractId: string }
 
 /** 계획과, 그 계획이 그린 버튼이 무엇을 뜻하는지 */
 export type ChannelPlan = { plan: unknown; actions: Map<string, ChannelAction> }
@@ -761,6 +770,44 @@ export const planForChannel = async (
           partyId: party.id,
           roleKey: role.roleKey,
         })
+      })
+    })
+  }
+
+  // **확인이 도착해야 흐름이 이어진다.**
+  //
+  // 고용은 *"역할 보유자 전원이 그 계약을 확인"*해야 열린다(`hire`). 그런데
+  // 계약이 생겼다는 사실이 **다른 사람 화면에 뜨는 경로가 없었다** — 만든
+  // 사람만 알고, 나머지는 모르고, 고용은 영영 409였다.
+  //
+  // **이것이 정확히 `action`이다** — 지금 사람이 해야 하는 일.
+  if (channel.partyId !== null && viewer !== undefined) {
+    const pending = await listPendingConfirmations(channel.partyId, viewer)
+    pending.forEach((contract, index) => {
+      const role = `${CONFIRM_ROLE}.${index}`
+      const action = `${CONFIRM_ACTION}${index}`
+      components.push({
+        role,
+        contentRef: `artifact://society/party/${channel.partyId}/contract/${contract.contractId}`,
+        actions: [action],
+        // **돈이 걸린 확인이다.** 이 확인이 모이면 고용이 열리고 잔고가 준다 —
+        // 계획기가 확인 관문을 붙이는 자리다.
+        risk: 'high',
+        privacy: 'public',
+      })
+      requiresConfirmation = true
+      labels[role] = {
+        name: '확인 대기',
+        summary:
+          contract.unitPrice === null
+            ? '계약을 확인해 주세요.'
+            : `단가 ${contract.unitPrice}팸 · 전원이 확인해야 고용이 열립니다.`,
+        actions: { [action]: '확인' },
+      }
+      roomActions.set(`${role}.${action}`, {
+        kind: 'contract.confirm',
+        partyId: channel.partyId as string,
+        contractId: contract.contractId,
       })
     })
   }

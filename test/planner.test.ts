@@ -4,7 +4,8 @@ import { createServer } from 'node:http'
 import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { forgetCards } from '../src/gateway.js'
-import { createParty, fillRole, transition } from '../src/party.js'
+import { confirm, createParty, fillRole, transition } from '../src/party.js'
+import { registerContract } from '../src/registry.js'
 import { decodeEnvelope, encodeEnvelope } from '../src/hub.js'
 import { migrate } from '../src/migrate.js'
 import { planForChannel } from '../src/planner.js'
@@ -979,4 +980,58 @@ test('길드 방에서 파티를 만들고 들어간다 — 내 파티는 개인
   await fillRole(opened.partyId, 'design', viewer)
   const after = await planForChannel(summary, undefined, undefined, viewer)
   assert.deepEqual(joinsOf(after), [], '이미 든 파티가 목록에 남았다')
+})
+
+/**
+ * **확인이 도착해야 흐름이 이어진다.**
+ *
+ * 고용은 *"역할 보유자 전원이 그 계약을 확인"*해야 열린다. 그런데 계약이
+ * 생겼다는 사실이 **다른 사람 화면에 뜨는 경로가 없었다** — 만든 사람만 알고,
+ * 나머지는 모르고, 고용은 영영 409였다.
+ */
+test('계약이 서면 아직 확인 안 한 사람에게 확인 대기가 뜬다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const [lead, mate] = [randomUUID(), randomUUID()]
+  await pool.query(
+    "insert into participant (id, kind, display_name) values ($1,'person','리드'),($2,'person','동료')",
+    [lead, mate],
+  )
+  const party = await createParty([{ key: 'lead', label: '리드' }, { key: 'mate', label: '동료' }])
+  await transition(party.partyId, 'Recruiting', lead)
+  await fillRole(party.partyId, 'lead', lead)
+  await fillRole(party.partyId, 'mate', mate)
+  await transition(party.partyId, 'Contracting', lead)
+
+  const agent = randomUUID()
+  await pool.query(
+    "insert into participant (id, kind, display_name, ans_name, trust_tier) values ($1,'agent','붙을 에이전트',$2,'domain')",
+    [agent, `pending-${agent}.chofam.ans`],
+  )
+  const contractId = await registerContract(
+    party.partyId, 'ref:doc', 'h1', 7, agent, { ref: 'ref:quote', hash: 'h2' }, lead,
+  )
+
+  const summary = { channelId: party.channelId, kind: 'C1', partyId: party.partyId, title: null,
+    soleMemberName: null, agents: [], surfaceAnsName: null } as unknown as Parameters<typeof planForChannel>[0]
+
+  const seenBy = async (who: string) => {
+    const plan = await planForChannel(summary, undefined, undefined, who)
+    return [...(plan?.actions.values() ?? [])].filter((a) => a.kind === 'contract.confirm')
+  }
+
+  // 만든 사람도 아직 확인하지 않았다 — **만든 것과 확인한 것은 다르다.**
+  assert.deepEqual(await seenBy(lead), [{ kind: 'contract.confirm', partyId: party.partyId, contractId }])
+  assert.deepEqual(await seenBy(mate), [{ kind: 'contract.confirm', partyId: party.partyId, contractId }])
+
+  // 확인하면 그 사람 화면에서만 사라진다 — 나머지는 그대로 기다린다.
+  await confirm(party.partyId, mate, contractId)
+  assert.deepEqual(await seenBy(mate), [], '확인했는데 대기가 남았다')
+  assert.equal((await seenBy(lead)).length, 1, '남의 확인이 내 대기를 지웠다')
+
+  // 역할 보유자가 아니면 보이지 않는다.
+  assert.deepEqual(await seenBy(randomUUID()), [])
 })
