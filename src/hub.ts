@@ -2,7 +2,10 @@ import type { FastifyInstance } from 'fastify'
 import type { WebSocket } from '@fastify/websocket'
 import { resolveActor } from './auth.js'
 import { DomainError } from './errors.js'
+import { listPrices } from './directory.js'
 import { confirm, createParty, fillRole, setPartyTitle, transition } from './party.js'
+import { contractOf, quoteOf } from './quote.js'
+import { registerContract } from './registry.js'
 import { type ChannelAction, type DeviceView, labelOf, planForChannel } from './planner.js'
 import {
   type ChannelSummary,
@@ -146,6 +149,39 @@ const runRoomAction = async (
     return
   }
 
+  if (action.kind === 'party.select') {
+    // 고르는 것 자체는 도메인에 아무 일도 하지 않는다 — 부르는 쪽이 연결에
+    // 적고 계획을 다시 낸다.
+    return
+  }
+
+  if (action.kind === 'contract.create') {
+    // **단가를 봉투에서 받지 않는다.** 화면이 보여 준 값을 그대로 믿으면
+    // 부르는 쪽이 값을 정하게 된다 — 등재 기록에서 다시 읽는다.
+    //
+    // **그 에이전트의 표 전체를 읽는다.** 견적서는 서비스 목록의 단가표이고
+    // (주관자 확정), 계약은 그중 한 줄을 고르는 일이다.
+    const services = await listPrices(action.agentRef)
+    const line = services.find((entry) => entry.mode === action.mode)
+    if (line === undefined) throw new DomainError('단가가 등재되지 않았다', 409)
+
+    // **정본을 만드는 곳은 하나다**(`quote.ts`). 견적과 계약이 각각 해시를
+    // 계산하면 두 계산이 갈리고, 그때 틀린 쪽이 어느 쪽인지 알 방법이 없다.
+    const quote = quoteOf(action.agentRef, services)
+    const document = contractOf(action.partyId, quote, action.mode)
+
+    await registerContract(
+      action.partyId,
+      document.ref,
+      document.hash,
+      line.unitPrice,
+      action.agentRef,
+      quote,
+      participantId,
+    )
+    return
+  }
+
   if (action.kind === 'contract.confirm') {
     // **판정을 여기서 다시 하지 않는다.** `confirm()`이 상태(`Contracting`)와
     // 역할 보유 여부를 이미 본다 — Hub에서 한 번 더 보면 규칙이 두 곳에서 갈린다.
@@ -234,6 +270,14 @@ type Connection = {
    */
   actions: Map<string, ChannelAction>
   /**
+   * **지금 파티** — 스카웃 넷이 어느 파티로 계약할지.
+   *
+   * 연결에만 산다. 저장하지 않는 이유는 그것이 «고른 상태»이지 사실이
+   * 아니기 때문이다 — 다른 기기에서 열면 거기서 다시 고른다. 대리 토큰을
+   * 저장하지 않는 것과 같은 판단이다.
+   */
+  chosenParty: string | undefined
+  /**
    * 이 연결이 붙어 있는 기기. **`slime.channel.select`가 싣고 온다.**
    *
    * 말하지 않으면 웹으로 본다 — 종전에는 모든 연결이 그랬다. 이 값으로
@@ -275,7 +319,13 @@ const pushPlanTo = async (
     (c) => c.channelId === channelId,
   )
   const planned =
-    summary === undefined ? null : await planForChannel(summary, connection.device, delegatedToken, connection.participantId)
+    summary === undefined ? null : await planForChannel(
+          summary,
+          connection.device,
+          delegatedToken,
+          connection.participantId,
+          connection.chosenParty,
+        )
   connection.actions = planned?.actions ?? new Map()
   if (planned === null) return
   try {
@@ -431,6 +481,7 @@ export const attachHub = (app: FastifyInstance): void => {
           participantId,
           channelId: null,
           actions: new Map(),
+          chosenParty: undefined,
           device: undefined,
         }
         connections.add(connection)
@@ -561,6 +612,9 @@ export const attachHub = (app: FastifyInstance): void => {
               // 아래 전이 경로는 «이 방이 곧 그 파티»를 전제하는데, society
               // 자신의 방은 어느 파티의 것도 아니다.
               if (action.kind !== 'transition') {
+                // **고른 파티는 연결에 적는다.** 도메인에 남기지 않는 값이라
+                // 실행기가 아니라 여기서 다룬다.
+                if (action.kind === 'party.select') connection.chosenParty = action.partyId
                 try {
                   await runRoomAction(action, participantId, data)
                 } catch (error) {

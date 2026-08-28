@@ -263,12 +263,59 @@ export const registerPrice = async (
   )
 }
 
-export type AgentPrice = { mode: string; unitPrice: number }
+/**
+ * 그 에이전트가 파는 것 한 줄 — **견적서가 이것들의 표다**(주관자 확정).
+ */
+export type AgentPrice = { mode: string; unitPrice: number; registeredAt: string }
+
+/**
+ * 계약할 수 있는 에이전트 — **단가가 등재된 것만.**
+ *
+ * 계약에는 단가가 필수다(`hire`가 없으면 409). 등재되지 않은 에이전트를
+ * 목록에 내면 **보이는데 안 되는 버튼**이 되고, 사람이 그것을 눌러 봐야 안다.
+ *
+ * **인위적 상한을 두지 않는다** — 목록의 크기는 운영자가 등재한 만큼이고,
+ * 그것이 자연스러운 경계다.
+ */
+export type ScoutEntry = {
+  agentRef: string
+  displayName: string
+  mode: string
+  unitPrice: number
+  registeredAt: string
+}
+
+export const listScoutable = async (): Promise<ScoutEntry[]> => {
+  const { rows } = await pool.query<{
+    agent_ref: string
+    display_name: string
+    mode: string
+    unit_price: number
+    registered_at: Date
+  }>(
+    `select a.agent_ref, p.display_name, a.mode, a.unit_price, a.registered_at
+       from agent_price a
+       join participant p on p.id = a.agent_ref and p.kind = 'agent'
+      order by p.display_name, a.mode`,
+  )
+  return rows.map((row) => ({
+    agentRef: row.agent_ref,
+    displayName: row.display_name,
+    mode: row.mode,
+    unitPrice: Number(row.unit_price),
+    registeredAt: row.registered_at.toISOString(),
+  }))
+}
 
 export const listPrices = async (agentRef: string): Promise<AgentPrice[]> => {
-  const { rows } = await pool.query<{ mode: string; unit_price: number }>(
-    'select mode, unit_price from agent_price where agent_ref = $1 order by mode',
+  const { rows } = await pool.query<{ mode: string; unit_price: number; registered_at: Date }>(
+    'select mode, unit_price, registered_at from agent_price where agent_ref = $1 order by mode',
     [agentRef],
   )
-  return rows.map((row) => ({ mode: row.mode, unitPrice: Number(row.unit_price) }))
+  return rows.map((row) => ({
+    mode: row.mode,
+    unitPrice: Number(row.unit_price),
+    // **견적서가 이 값을 든다** — 무엇을 보고 계약했는지가 그 시각이다.
+    registeredAt: row.registered_at.toISOString(),
+  }))
 }

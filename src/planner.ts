@@ -11,6 +11,7 @@ import {
   type PartyCard,
   type PartyState,
 } from './party.js'
+import { listScoutable } from './directory.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
 /**
@@ -154,7 +155,12 @@ const PARTY_JOIN_ROLE = 'party.join'
 
 /** 확인 대기 — 고용이 열리려면 역할 보유자 전원이 눌러야 한다. */
 const CONFIRM_ROLE = 'contract.pending'
-const CONFIRM_ACTION = 'confirm' 
+const CONFIRM_ACTION = 'confirm'
+
+/** 스카웃 넷 — 계약할 수 있는 에이전트와 그 단가. */
+const SCOUT_ROLE = 'scout'
+const HIRE_ROLE = 'scout.hire'
+const PARTY_SELECT_ROLE = 'party.select'
 /**
  * 들어가기 버튼의 행동 이름 — **버튼마다 다르다.**
  *
@@ -503,6 +509,13 @@ export type ChannelAction =
   | { kind: 'party.select'; partyId: string }
   /** 그 계약을 확인한다. **고용이 열리려면 역할 보유자 전원이 눌러야 한다.** */
   | { kind: 'contract.confirm'; partyId: string; contractId: string }
+  /**
+   * 그 에이전트와 계약한다 — **고용이 아니다.**
+   *
+   * 계약이 서고, 전원이 확인하고, 그다음에 고용이 열린다. 셋을 하나로 합치지
+   * 않는다: 가운데 확인이 **다인 파티에서는 다른 사람의 행동**이다.
+   */
+  | { kind: 'contract.create'; partyId: string; agentRef: string; mode: string }
 
 /** 계획과, 그 계획이 그린 버튼이 무엇을 뜻하는지 */
 export type ChannelPlan = { plan: unknown; actions: Map<string, ChannelAction> }
@@ -555,6 +568,13 @@ export const planForChannel = async (
    * 다른 방은 이 값을 쓰지 않는다. 그쪽은 방 자체가 이미 그 사람의 것이다.
    */
   viewer?: string,
+  /**
+   * **지금 파티** — 스카웃 넷이 어느 파티로 계약할지.
+   *
+   * 연결에만 산다(`hub.ts`). 저장하지 않는 이유는 그것이 «고른 상태»이지
+   * 사실이 아니기 때문이다 — 다른 기기에서 열면 거기서 다시 고른다.
+   */
+  chosenParty?: string,
 ): Promise<ChannelPlan | null> => {
   const slime = core()
   if (slime === null) return null
@@ -828,6 +848,80 @@ export const planForChannel = async (
         mine.length === 0
           ? '아직 든 파티가 없습니다. 길드에서 파티를 만들거나 모집 중인 파티에 들어갈 수 있습니다.'
           : mine.map(partyLine).join('\n'),
+    }
+
+    // **어느 파티로 계약할지 고른다.** 파티가 하나면 고를 것이 없으므로 그것이
+    // 곧 지금 파티다 — 버튼 하나짜리 선택은 선택이 아니다.
+    const only = mine.length === 1 ? mine[0]?.id : undefined
+    const current = chosenParty ?? only
+
+    if (mine.length > 1) {
+      mine.forEach((party, index) => {
+        const role = `${PARTY_SELECT_ROLE}.${index}`
+        const action = `pick${index}`
+        components.push({
+          role,
+          contentRef: `artifact://society/channel/${channel.channelId}/my-parties`,
+          actions: [action],
+          risk: 'low',
+          privacy: 'personal',
+        })
+        labels[role] = {
+          name: party.title ?? '이름 없는 파티',
+          actions: { [action]: party.id === current ? '고른 파티' : '이 파티로' },
+        }
+        roomActions.set(`${role}.${action}`, { kind: 'party.select', partyId: party.id })
+      })
+    }
+
+    // **스카웃 넷은 society에 있다**(주관자 확정, 2026-08-28).
+    //
+    // 계약은 파티가 맺지만 **찾는 일은 개인이 한다** — 어느 파티로 할지는
+    // 고른 것에서 온다. 붙는 곳은 여전히 그 파티의 방이다.
+    const scoutable = await listScoutable()
+    components.push({
+      role: SCOUT_ROLE,
+      contentRef: `artifact://society/channel/${channel.channelId}/scout`,
+      risk: 'low',
+      privacy: 'personal',
+    })
+    labels[SCOUT_ROLE] = {
+      name: '스카웃 넷',
+      summary:
+        scoutable.length === 0
+          ? '계약할 수 있는 에이전트가 없습니다. 단가가 등재되면 여기에 섭니다.'
+          : scoutable
+              .map((entry) => `· ${entry.displayName} — ${entry.mode} ${entry.unitPrice}팸`)
+              .join('\n') +
+            (current === undefined ? '\n\n먼저 계약할 파티를 골라 주세요.' : ''),
+    }
+
+    // **파티가 정해져야 버튼이 뜬다.** 정해지지 않은 채로 그리면 누를 때
+    // «어느 파티로?»가 되고, 그 물음은 화면이 아니라 코드가 답하게 된다.
+    if (current !== undefined) {
+      scoutable.forEach((entry, index) => {
+        const role = `${HIRE_ROLE}.${index}`
+        const action = `hire${index}`
+        components.push({
+          role,
+          contentRef: `artifact://society/channel/${channel.channelId}/scout`,
+          actions: [action],
+          // **계약은 아직 돈이 나가지 않는다** — 고용이 그 자리다. 여기에
+          // 고위험을 걸면 확인 관문이 두 번 붙고, 그 마찰이 지키는 것이 없다.
+          risk: 'low',
+          privacy: 'personal',
+        })
+        labels[role] = {
+          name: `${entry.displayName} · ${entry.mode}`,
+          actions: { [action]: `계약 (${entry.unitPrice}팸)` },
+        }
+        roomActions.set(`${role}.${action}`, {
+          kind: 'contract.create',
+          partyId: current,
+          agentRef: entry.agentRef,
+          mode: entry.mode,
+        })
+      })
     }
   }
 

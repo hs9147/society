@@ -5,6 +5,7 @@ import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import { forgetCards } from '../src/gateway.js'
 import { confirm, createParty, fillRole, transition } from '../src/party.js'
+import { registerPrice } from '../src/directory.js'
 import { registerContract } from '../src/registry.js'
 import { decodeEnvelope, encodeEnvelope } from '../src/hub.js'
 import { migrate } from '../src/migrate.js'
@@ -1034,4 +1035,55 @@ test('계약이 서면 아직 확인 안 한 사람에게 확인 대기가 뜬�
 
   // 역할 보유자가 아니면 보이지 않는다.
   assert.deepEqual(await seenBy(randomUUID()), [])
+})
+
+/**
+ * **스카웃 넷은 society에 있다**(주관자 확정) — 계약은 파티가 맺지만 **찾는
+ * 일은 개인이 한다.**
+ */
+test('스카웃 넷은 단가가 등재된 에이전트만 내고, 파티가 정해져야 버튼이 뜬다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const { rows } = await pool.query<{ id: string }>("select id from channel where kind = 'C0'")
+  const home = rows[0]
+  assert.ok(home)
+
+  const who = randomUUID()
+  await pool.query("insert into participant (id, kind, display_name) values ($1,'person','고르는이')", [who])
+
+  const summary = { channelId: home.id, kind: 'C0', partyId: null, title: 'society',
+    soleMemberName: null, agents: [], surfaceAnsName: null } as unknown as Parameters<typeof planForChannel>[0]
+  const agent = randomUUID()
+
+  // **다른 시험이 등재한 단가도 목록에 있다** — 그것이 맞는 동작이므로
+  // 이 에이전트의 것만 골라서 본다.
+  const hiresOf = async (chosen?: string) =>
+    [...((await planForChannel(summary, undefined, undefined, who, chosen))?.actions.values() ?? [])]
+      .filter((a) => a.kind === 'contract.create' && a.agentRef === agent)
+
+  // 파티가 없으면 버튼이 없다 — 어느 파티로 계약할지가 정해지지 않는다.
+  assert.deepEqual(await hiresOf(), [])
+
+  await pool.query(
+    "insert into participant (id, kind, display_name, ans_name, trust_tier) values ($1,'agent','스카웃',$2,'domain')",
+    [agent, `scout-${agent}.chofam.ans`],
+  )
+
+  // **단가가 없으면 목록에도 없다** — 보이는데 안 되는 버튼을 만들지 않는다.
+  const party = await createParty([{ key: 'solo2', label: '혼자' }])
+  await transition(party.partyId, 'Recruiting', who)
+  await fillRole(party.partyId, 'solo2', who)
+  assert.deepEqual(await hiresOf(), [], '단가 없는 에이전트가 목록에 섰다')
+
+  await registerPrice(agent, 'consult', 7, 'operator')
+
+  // 파티가 하나뿐이면 그것이 곧 지금 파티다 — 버튼 하나짜리 선택은 선택이 아니다.
+  const hires = await hiresOf()
+  assert.equal(hires.length, 1, `버튼이 없다: ${JSON.stringify(hires)}`)
+  assert.deepEqual(hires[0], {
+    kind: 'contract.create', partyId: party.partyId, agentRef: agent, mode: 'consult',
+  })
 })
