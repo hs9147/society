@@ -1136,3 +1136,64 @@ test('말하면 society가 카드 위에서 무엇을 반영했는지 답한다'
   // **표면이 없는 방에서는 내지 않는다** — 반영할 곳이 없다.
   assert.ok(!(await namesOf(room(null), '라이선스')).includes('society가 한 일'))
 })
+
+/**
+ * **얼마가 있는지는 쓰기 전에 알아야 한다** — 말을 걸면 팸이 나가고 고용도
+ * 팸으로 한다(주관자 확정, 2026-08-29).
+ */
+test('개인 공간에는 내 팸, 파티 방에는 파티 적립이 뜬다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const { rows } = await pool.query<{ id: string }>("select id from channel where kind = 'C0'")
+  const home = rows[0]
+  assert.ok(home)
+
+  const who = randomUUID()
+  await pool.query("insert into participant (id, kind, display_name) values ($1,'person','지갑')", [who])
+  // **`solo`는 예약된 역할 이름이라 `createParty`로는 못 만든다** — 등록이
+  // 여는 것과 같은 모양을 직접 세운다(`createSoloParty`).
+  const solo = { partyId: randomUUID(), channelId: randomUUID() }
+  await pool.query("insert into party (id, state) values ($1, 'Recruiting')", [solo.partyId])
+  await pool.query(
+    "insert into party_role (party_id, role_key, filled_by) values ($1, 'solo', $2)",
+    [solo.partyId, who],
+  )
+  await pool.query(
+    "insert into channel (id, kind, party_id) values ($1, 'C1', $2)",
+    [solo.channelId, solo.partyId],
+  )
+
+  await pool.query(
+    "insert into credit_lot (id, party_id, amount, expires_at) values (gen_random_uuid(), $1, 12, now() + interval '1 month')",
+    [solo.partyId],
+  )
+
+  const summaryOf = async (
+    channel: Parameters<typeof planForChannel>[0],
+    name: string,
+  ): Promise<string> => {
+    const plan = await planForChannel(channel, undefined, undefined, who)
+    const found = ((plan?.plan as {
+      components?: { accessibility?: { name?: string }; text?: string[] }[]
+    })?.components ?? []).find((c) => c.accessibility?.name === name)
+    return (found?.text ?? []).join(' ')
+  }
+
+  const homeRoom = { channelId: home.id, kind: 'C0', partyId: null, title: 'society',
+    soleMemberName: null, agents: [], surfaceAnsName: null } as unknown as Parameters<typeof planForChannel>[0]
+  assert.match(await summaryOf(homeRoom, '내 팸'), /12팸/)
+
+  // **잔고와 적립은 다르다** — 쓴 만큼 잔고는 줄지만 적립은 줄지 않는다.
+  await pool.query(
+    "insert into credit_entry (id, party_id, lot_id, kind, amount, reason) select gen_random_uuid(), $1, id, 'consume', 5, 'test' from credit_lot where party_id = $1",
+    [solo.partyId],
+  )
+  const partyRoom = { channelId: solo.channelId, kind: 'C1', partyId: solo.partyId, title: null,
+    soleMemberName: null, agents: [], surfaceAnsName: null } as unknown as Parameters<typeof planForChannel>[0]
+  const told = await summaryOf(partyRoom, '파티 팸')
+  assert.match(told, /적립 12팸/, `적립이 없다: ${told}`)
+  assert.match(told, /쓸 수 있는 것 7팸/, `잔고가 안 줄었다: ${told}`)
+})

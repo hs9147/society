@@ -12,6 +12,7 @@ import {
   type PartyState,
 } from './party.js'
 import { listScoutable } from './directory.js'
+import { balanceOf, partyAccrued, personalBalance } from './ledger.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
 /**
@@ -158,7 +159,23 @@ const CONFIRM_ROLE = 'contract.pending'
 const CONFIRM_ACTION = 'confirm'
 
 /** society가 «무엇을 반영했는지» 답하는 자리 — 카드 위. */
-const ASK_ECHO_ROLE = 'ask.echo' 
+const ASK_ECHO_ROLE = 'ask.echo'
+
+/** 팸 잔고 — 개인 공간에는 내 것, 파티 방에는 그 파티의 적립. */
+const CREDIT_ROLE = 'credit'
+
+/**
+ * 잔고를 낼 만한 표면인가.
+ *
+ * **잔고는 행동이 아니라 참고다.** 자리가 좁은 표면에서는 참고 하나가 행동을
+ * 밀어낸다 — 워치는 1차 행동 하나만 받고 글래스는 행동이 없다(`VariantPlanner`).
+ * 실측으로 워치의 유일한 버튼이 사라졌다.
+ *
+ * **자를지는 화면이 정하는 것이 맞지만**, 그 판단은 «무엇을 뺄까»이지 «무엇을
+ * 낼까»가 아니다 — 애초에 낼 필요가 없는 것은 여기서 안 낸다.
+ */
+const roomyEnough = (device: DeviceView): boolean =>
+  device.surface !== 'watch' && device.surface !== 'glasses'  
 
 /** 스카웃 넷 — 계약할 수 있는 에이전트와 그 단가. */
 const SCOUT_ROLE = 'scout'
@@ -875,6 +892,29 @@ export const planForChannel = async (
     })
   }
 
+  // **파티 방에는 그 파티가 적립한 몫을 낸다**(주관자 확정, 2026-08-29).
+  //
+  // **잔고와 적립은 다르다.** 잔고는 «쓸 수 있는 것»이고 적립은 «들어온 것»이다 —
+  // 쓴 만큼 잔고는 줄지만 적립은 줄지 않는다. 파티 화면이 답해야 하는 것은
+  // «이 파티가 얼마를 벌었는가»이므로 둘을 함께 낸다.
+  if (channel.partyId !== null && roomyEnough(device)) {
+    const [accrued, spendable] = await Promise.all([
+      partyAccrued(channel.partyId),
+      balanceOf(channel.partyId),
+    ])
+    components.push({
+      role: CREDIT_ROLE,
+      contentRef: `artifact://society/party/${channel.partyId}/credit`,
+      risk: 'low',
+      // **공동 공간이다.** 파티의 것이지 개인의 것이 아니다
+      privacy: 'public',
+    })
+    labels[CREDIT_ROLE] = {
+      name: '파티 팸',
+      summary: `적립 ${accrued}팸 · 지금 쓸 수 있는 것 ${spendable}팸`,
+    }
+  }
+
   // **확인이 도착해야 흐름이 이어진다.**
   //
   // 고용은 *"역할 보유자 전원이 그 계약을 확인"*해야 열린다(`hire`). 그런데
@@ -915,7 +955,28 @@ export const planForChannel = async (
 
   // **기본 채널은 개인 공간이다**(주관자 확정, 2026-08-28). 그래서 «내가 어디에
   // 속했는가»가 여기 선다 — 결합은 길드에서 일어나고, 그 결과는 내 것이다.
-  if (mineHere) {
+  if (mineHere && roomyEnough(device)) {
+    // **개인 크레딧은 솔로 파티의 잔고다**(주관자 확정, 2026-08-29 · chofam §14.1
+    // *"개인 = 솔로 파티"*). 새 축을 만들지 않는다.
+    //
+    // **처음에 보인다.** 말을 걸면 팸이 나가고 고용도 팸으로 한다 — 얼마가
+    // 있는지는 그 일을 하기 전에 알아야 한다.
+    const purse = await personalBalance(viewer)
+    components.push({
+      role: CREDIT_ROLE,
+      contentRef: `artifact://society/participant/${viewer}/credit`,
+      // **자산이다.** 화면이 그렇게 취급해야 가릴 수 있는 것으로 다룬다
+      risk: 'low',
+      privacy: 'personal',
+    })
+    labels[CREDIT_ROLE] = {
+      name: '내 팸',
+      summary:
+        purse === null
+          ? '아직 크레딧 자리가 없습니다.'
+          : `${purse}팸`,
+    }
+
     const mine = await listMyParties(viewer)
     components.push({
       role: MY_PARTIES_ROLE,

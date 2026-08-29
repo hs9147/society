@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
-import { transaction } from './db.js'
+import { pool, transaction } from './db.js'
 import { DomainError } from './errors.js'
 import { SOLO_ROLE_KEY, assertSpendable } from './party.js'
 import { pid } from './pseudonym.js'
@@ -615,3 +615,40 @@ export const erase = async (issuer: string, subject: string): Promise<ErasureRes
 
     return { partyPid, held: (lots ?? 0) + (entries ?? 0) }
   })
+
+/**
+ * 그 사람의 **개인 크레딧** — 곧 솔로 파티의 잔고다.
+ *
+ * **새 축을 만들지 않는다.** 계열 확정이 *"크레딧 잔고를 가질 수 있는 것은 …
+ * 한 값 — `party`"*이고 *"개인 = 솔로 파티"*다(chofam §14.1). `credit_lot`에
+ * 사람 축을 더하면 값 소유자가 둘이 되어 그 정정을 되돌린다.
+ *
+ * **솔로 파티가 없으면 `null`이다.** 등록이 함께 여는 것이라 사람에게는 늘
+ * 있지만, 없는 것을 0으로 내면 «없다»와 «비었다»가 같아 보인다.
+ */
+export const personalBalance = async (participantId: string): Promise<number | null> => {
+  const { rows } = await pool.query<{ party_id: string }>(
+    'select party_id from party_role where filled_by = $1 and role_key = $2',
+    [participantId, SOLO_ROLE_KEY],
+  )
+  const solo = rows[0]?.party_id
+  if (solo === undefined) return null
+  return balanceOf(solo)
+}
+
+/**
+ * 그 파티에 **적립된** 몫 — 지금 잔고와 다르다.
+ *
+ * 잔고는 «쓸 수 있는 것»이고 적립은 «들어온 것»이다. 쓴 만큼 잔고는 줄지만
+ * 적립은 줄지 않는다 — 파티 화면이 물어야 하는 것은 «이 파티가 얼마를
+ * 벌었는가»이므로 둘을 갈라 낸다.
+ *
+ * **만료된 것도 센다.** 들어온 사실은 만료로 사라지지 않는다.
+ */
+export const partyAccrued = async (partyId: string): Promise<number> => {
+  const { rows } = await pool.query<{ total: string | null }>(
+    'select sum(amount)::text as total from credit_lot where party_id = $1',
+    [partyId],
+  )
+  return Number(rows[0]?.total ?? 0)
+}
