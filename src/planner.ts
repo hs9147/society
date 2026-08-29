@@ -12,6 +12,7 @@ import {
   type PartyState,
 } from './party.js'
 import { listScoutable } from './directory.js'
+import { choFam } from './display.js'
 import { balanceOf, partyAccrued, personalBalance } from './ledger.js'
 import { buildTransitionIntents } from './ui-intent.js'
 
@@ -911,7 +912,7 @@ export const planForChannel = async (
     })
     labels[CREDIT_ROLE] = {
       name: '파티 팸',
-      summary: `적립 ${accrued}팸 · 지금 쓸 수 있는 것 ${spendable}팸`,
+      summary: `적립 ${choFam(accrued)} · 지금 쓸 수 있는 것 ${choFam(spendable)}`,
     }
   }
 
@@ -942,7 +943,7 @@ export const planForChannel = async (
         summary:
           contract.unitPrice === null
             ? '계약을 확인해 주세요.'
-            : `단가 ${contract.unitPrice}팸 · 전원이 확인해야 고용이 열립니다.`,
+            : `단가 ${choFam(contract.unitPrice)} · 전원이 확인해야 고용이 열립니다.`,
         actions: { [action]: '확인' },
       }
       roomActions.set(`${role}.${action}`, {
@@ -971,10 +972,14 @@ export const planForChannel = async (
     })
     labels[CREDIT_ROLE] = {
       name: '내 팸',
+      // **표기는 `display.ts`가 정한다**(주관자 확정 ②③). 금액은 초팸이고
+      // 소수 셋째 자리까지다 — `1팸 = 0.001초팸`이라 그 자리가 정확히 팸의
+      // 자릿수이고, 표시가 계약값을 하나도 잃지 않는다.
+      //
+      // 종전에는 여기서 `${purse}팸`으로 지어 적었다. 그러면 100초팸이
+      // **「100000팸」**으로 떠서, 같은 값이 화면마다 다르게 불린다(`V-4`).
       summary:
-        purse === null
-          ? '아직 크레딧 자리가 없습니다.'
-          : `${purse}팸`,
+        purse === null ? '아직 크레딧 자리가 없습니다.' : choFam(purse),
     }
 
     const mine = await listMyParties(viewer)
@@ -1033,7 +1038,8 @@ export const planForChannel = async (
         scoutable.length === 0
           ? '계약할 수 있는 에이전트가 없습니다. 단가가 등재되면 여기에 섭니다.'
           : scoutable
-              .map((entry) => `· ${entry.displayName} — ${entry.mode} ${entry.unitPrice}팸`)
+              // **단가도 금액이다** — 표기는 `display.ts`가 정한다(확정 ②).
+              .map((entry) => `· ${entry.displayName} — ${entry.mode} ${choFam(entry.unitPrice)}`)
               .join('\n') +
             (current === undefined ? '\n\n먼저 계약할 파티를 골라 주세요.' : ''),
     }
@@ -1055,7 +1061,7 @@ export const planForChannel = async (
         })
         labels[role] = {
           name: `${entry.displayName} · ${entry.mode}`,
-          actions: { [action]: `계약 (${entry.unitPrice}팸)` },
+          actions: { [action]: `계약 (${choFam(entry.unitPrice)})` },
         }
         roomActions.set(`${role}.${action}`, {
           kind: 'contract.create',

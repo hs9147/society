@@ -1184,7 +1184,8 @@ test('개인 공간에는 내 팸, 파티 방에는 파티 적립이 뜬다', as
 
   const homeRoom = { channelId: home.id, kind: 'C0', partyId: null, title: 'society',
     soleMemberName: null, agents: [], surfaceAnsName: null } as unknown as Parameters<typeof planForChannel>[0]
-  assert.match(await summaryOf(homeRoom, '내 팸'), /12팸/)
+  // **표기는 초팸이다**(주관자 확정 ②③) — 12팸 = 0.012초팸.
+  assert.match(await summaryOf(homeRoom, '내 팸'), /0\.012 초팸/)
 
   // **잔고와 적립은 다르다** — 쓴 만큼 잔고는 줄지만 적립은 줄지 않는다.
   await pool.query(
@@ -1194,6 +1195,6 @@ test('개인 공간에는 내 팸, 파티 방에는 파티 적립이 뜬다', as
   const partyRoom = { channelId: solo.channelId, kind: 'C1', partyId: solo.partyId, title: null,
     soleMemberName: null, agents: [], surfaceAnsName: null } as unknown as Parameters<typeof planForChannel>[0]
   const told = await summaryOf(partyRoom, '파티 팸')
-  assert.match(told, /적립 12팸/, `적립이 없다: ${told}`)
-  assert.match(told, /쓸 수 있는 것 7팸/, `잔고가 안 줄었다: ${told}`)
+  assert.match(told, /적립 0\.012 초팸/, `적립이 없다: ${told}`)
+  assert.match(told, /쓸 수 있는 것 0\.007 초팸/, `잔고가 안 줄었다: ${told}`)
 })
