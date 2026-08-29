@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test'
 import { pool } from '../src/db.js'
 import type { ConsultRequest } from '../src/gateway.js'
 import { migrate } from '../src/migrate.js'
-import { ADOPTION_WINDOW_MS, judgeConsults } from '../src/gateway.js'
+import { ADOPTION_WINDOW_MS, forgetCards, judgeConsults, readCard } from '../src/gateway.js'
 import { pid } from '../src/pseudonym.js'
 import { buildServer } from '../src/server.js'
 import { type Actor, ensurePepper, makeActor, operatorAuth, startIssuer, stopIssuer } from './support.js'
@@ -883,4 +883,58 @@ test('카드를 못 읽은 자문은 발행하지 않고 다음 주기로 미룬
     [consultId],
   )
   assert.equal(later, 1, '카드가 돌아왔는데도 나가지 않았다')
+})
+
+/**
+ * **카드는 영원히 기억하지 않는다.**
+ *
+ * 종전에는 한 번 읽으면 끝이었다 — **에이전트가 카드를 고쳐도 society가 영영
+ * 모른다.** 표면 경로가 바뀌어도 society를 다시 띄우기 전에는 옛 카드를 쓴다.
+ */
+test('카드 수명은 상대가 말한 것을 따른다', async () => {
+  forgetCards()
+  let served = 0
+  const server = createServer((request, response) => {
+    served += 1
+    response.setHeader('content-type', 'application/json')
+    // **상대가 수명을 말한다** — 아주 짧게 말해도 최소 60초로 접는다.
+    response.setHeader('cache-control', 'public, max-age=1')
+    response.end(JSON.stringify({ name: 'T', version: `${served}` }))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+  const endpoint = `http://127.0.0.1:${port}/a2a`
+
+  try {
+    assert.equal((await readCard(endpoint)).version, '1')
+    // 두 번째는 기억에서 온다 — 상대를 다시 부르지 않는다
+    assert.equal((await readCard(endpoint)).version, '1')
+    assert.equal(served, 1, `계획마다 다시 물었다: ${served}회`)
+  } finally {
+    server.close()
+  }
+})
+
+/** 못 읽은 것은 기억하지 않는다 — 잠깐 죽은 상대를 «카드 없음»으로 굳히지 않는다. */
+test('못 읽은 카드는 기억하지 않는다', async () => {
+  forgetCards()
+  let served = 0
+  const server = createServer((request, response) => {
+    served += 1
+    response.statusCode = 500
+    response.end()
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+  const endpoint = `http://127.0.0.1:${port}/a2a`
+
+  try {
+    await readCard(endpoint)
+    await readCard(endpoint)
+    assert.equal(served, 2, '못 읽은 것을 기억했다')
+  } finally {
+    server.close()
+  }
 })

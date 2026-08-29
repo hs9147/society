@@ -498,7 +498,32 @@ type Card = {
    */
   description: string | null
 }
-const cards = new Map<string, Card>()
+/**
+ * 카드 캐시 — **영원하지 않다.**
+ *
+ * 종전에는 한 번 읽으면 끝이었다. 그러면 **에이전트가 카드를 고쳐도 society가
+ * 영영 모른다** — 표면 경로가 바뀌어도, 조각 선언이 늘어도, society를 다시
+ * 띄우기 전에는 옛 카드를 쓴다. 실제로 오늘 길드 카드를 고치면서 그 자리를
+ * 밟았고, society를 재기동했기 때문에 드러나지 않았을 뿐이다.
+ *
+ * **수명은 상대가 말한다.** 카드 응답이 `cache-control: max-age`를 싣는다
+ * (길드가 300초를 싣는 것을 실측했다) — 그 값을 지킨다. society가 임의로
+ * 정하면 상대가 «자주 바뀐다»고 말해도 소용이 없다.
+ */
+const cards = new Map<string, { card: Card; until: number }>()
+
+/** 상대가 말하지 않았을 때. **길게 두지 않는다** — 모르면 자주 묻는 편이 낫다. */
+const CARD_TTL_DEFAULT_MS = 5 * 60 * 1000
+/** 상대가 아주 짧게·아주 길게 말해도 이 사이로 접는다. */
+const CARD_TTL_MIN_MS = 60 * 1000
+const CARD_TTL_MAX_MS = 15 * 60 * 1000
+
+/** `cache-control: public, max-age=300` → 300초. 없으면 `undefined`. */
+const maxAgeOf = (header: string | null): number | undefined => {
+  const found = /max-age\s*=\s*(\d+)/i.exec(header ?? '')
+  const seconds = found?.[1]
+  return seconds === undefined ? undefined : Number(seconds) * 1000
+}
 
 /** 방에 낼 한 줄을 선언하는 확장. `params.path`가 그 경로다 */
 const SURFACE_EXTENSION = 'https://cho-fam.com/channel-surface/v1'
@@ -509,12 +534,17 @@ const SURFACE_EXTENSION = 'https://cho-fam.com/channel-surface/v1'
  */
 export const readCard = async (endpoint: string): Promise<Card> => {
   const cached = cards.get(endpoint)
-  if (cached) return cached
+  if (cached !== undefined && cached.until > Date.now()) return cached.card
 
   const url = new URL('/.well-known/agent-card.json', endpoint).toString()
+  // 상대가 말한 수명. 못 읽으면 캐시하지 않으므로 기본값만 들고 간다.
+  let ttl = CARD_TTL_DEFAULT_MS
+
   const card = await fetch(url)
     .then(async (response) => {
       if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: [], publicOrigin: null, description: null }
+      const said = maxAgeOf(response.headers.get('cache-control'))
+      if (said !== undefined) ttl = Math.min(Math.max(said, CARD_TTL_MIN_MS), CARD_TTL_MAX_MS)
       const body = (await response.json()) as {
         name?: string
         version?: string
@@ -613,7 +643,11 @@ export const readCard = async (endpoint: string): Promise<Card> => {
     )
   }
 
-  if (card.id !== null || card.version !== null) cards.set(endpoint, card)
+  // **못 읽은 것은 캐시하지 않는다.** 잠깐 죽은 상대를 5분간 «카드 없음»으로
+  // 기억하면 살아난 뒤에도 방이 빈다.
+  if (card.id !== null || card.version !== null) {
+    cards.set(endpoint, { card, until: Date.now() + ttl })
+  }
   return card
 }
 
@@ -627,7 +661,29 @@ export const readCard = async (endpoint: string): Promise<Card> => {
  * **못 물어보면 «막힌 것»으로 본다.** 확인하지 못한 것을 «열려 있다»로 읽으면
  * 빈 칸이 뜨고, 빈 칸은 아무것도 말하지 않는다.
  */
+/**
+ * 프레임 검사 결과 — **계획마다 다시 묻지 않는다.**
+ *
+ * 종전에는 캐시가 없어 방을 열 때마다, 말을 걸 때마다 `HEAD`를 다시 보냈다.
+ * 그런데 «이 주소가 프레임을 허용하는가»는 **그 사이트의 성질**이고 초 단위로
+ * 바뀌지 않는다 — 상대의 로그를 우리 렌더 횟수만큼 더럽히는 셈이었다.
+ *
+ * **카드와 달리 상대가 수명을 말해 주지 않는다**(HTML 페이지의 `HEAD`다).
+ * 그래서 우리가 정하고, 짧게 둔다 — 막았다가 푼 것을 오래 기억하면 그 화면이
+ * 그만큼 안 뜬다.
+ */
+const FRAME_TTL_MS = 5 * 60 * 1000
+const frames = new Map<string, { allowed: boolean; until: number }>()
+
 export const framable = async (url: string): Promise<boolean> => {
+  const remembered = frames.get(url)
+  if (remembered !== undefined && remembered.until > Date.now()) return remembered.allowed
+  const allowed = await probeFrame(url)
+  frames.set(url, { allowed, until: Date.now() + FRAME_TTL_MS })
+  return allowed
+}
+
+const probeFrame = async (url: string): Promise<boolean> => {
   try {
     // **`HEAD`를 안 받는 서버가 흔하다.** 실제로 afo가 `405`를 냈고, 그것을
     // «막혔다»로 읽어 **막은 적 없는 화면이 방에 안 떴다.** 거절이면 `GET`으로
@@ -656,7 +712,16 @@ export const framable = async (url: string): Promise<boolean> => {
 const FRAME_PROBE_TIMEOUT_MS = 2_000
 
 /** 발급자를 바꿔 가며 도는 테스트를 위해 비운다 */
-export const forgetCards = (): void => cards.clear()
+/**
+ * 기억한 것을 통째로 버린다 — 시험이 쓴다.
+ *
+ * **프레임 검사도 함께 버린다.** 카드만 비우면 같은 주소의 옛 판정이 남아,
+ * 시험이 «카드를 바꿨는데 프레임이 그대로»인 상태를 본다.
+ */
+export const forgetCards = (): void => {
+  cards.clear()
+  frames.clear()
+}
 
 const call = async (
   endpoint: string,
