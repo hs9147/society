@@ -713,7 +713,13 @@ const listPartyCards = async (
 export type PendingConfirmation = {
   contractId: string
   agentRef: string | null
+  agentName: string | null
   unitPrice: number | null
+  /** 계약서 참조·해시. **견적서와 함께 한 카드에 낸다**(주관자 확정). */
+  documentRef: string
+  documentHash: string
+  quoteRef: string | null
+  quoteHash: string | null
 }
 
 export const listPendingConfirmations = async (
@@ -723,11 +729,21 @@ export const listPendingConfirmations = async (
   const { rows } = await pool.query<{
     id: string
     agent_ref: string | null
+    agent_name: string | null
     unit_price: number | null
+    document_ref: string
+    document_hash: string
+    quote_ref: string | null
+    quote_hash: string | null
   }>(
-    `select c.id, c.agent_ref, c.unit_price
+    // **견적서를 함께 읽는다.** 확인하는 사람이 «무엇에 동의하는가»를 보려면
+    // 계약서만으로는 부족하다 — 값이 어디서 왔는지가 견적서에 있다.
+    `select c.id, c.agent_ref, a.display_name as agent_name, c.unit_price,
+            c.document_ref, c.document_hash, q.quote_ref, q.quote_hash
        from contract_ref c
        join party p on p.id = c.party_id and p.state = 'Contracting'
+       left join contract_quote q on q.contract_id = c.id
+       left join participant a on a.id::text = c.agent_ref
       where c.party_id = $1
         and exists (
           select 1 from party_role r
@@ -744,6 +760,11 @@ export const listPendingConfirmations = async (
   return rows.map((row) => ({
     contractId: row.id,
     agentRef: row.agent_ref,
+    agentName: row.agent_name,
     unitPrice: row.unit_price,
+    documentRef: row.document_ref,
+    documentHash: row.document_hash,
+    quoteRef: row.quote_ref,
+    quoteHash: row.quote_hash,
   }))
 }

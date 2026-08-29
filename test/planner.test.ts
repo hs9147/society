@@ -1141,7 +1141,7 @@ test('말하면 society가 카드 위에서 무엇을 반영했는지 답한다'
  * **얼마가 있는지는 쓰기 전에 알아야 한다** — 말을 걸면 팸이 나가고 고용도
  * 팸으로 한다(주관자 확정, 2026-08-29).
  */
-test('개인 공간에는 내 팸, 파티 방에는 파티 적립이 뜬다', async (t) => {
+test('잔액은 타이틀에, 적립은 조각에 뜬다', async (t) => {
   if (CORE === undefined || CORE === '') {
     t.skip('SLIME_CORE_PATH 없음')
     return
@@ -1156,7 +1156,9 @@ test('개인 공간에는 내 팸, 파티 방에는 파티 적립이 뜬다', as
   // **`solo`는 예약된 역할 이름이라 `createParty`로는 못 만든다** — 등록이
   // 여는 것과 같은 모양을 직접 세운다(`createSoloParty`).
   const solo = { partyId: randomUUID(), channelId: randomUUID() }
-  await pool.query("insert into party (id, state) values ($1, 'Recruiting')", [solo.partyId])
+  // **이름이 있어야 타이틀이 선다**(`labelOf`) — 잔액은 그 타이틀에 붙는다.
+  // 실제 솔로 파티는 이름이 없어도 `soleMemberName`(닉네임)이 그 자리를 채운다.
+  await pool.query("insert into party (id, state, title) values ($1, 'Recruiting', '지갑 파티')", [solo.partyId])
   await pool.query(
     "insert into party_role (party_id, role_key, filled_by) values ($1, 'solo', $2)",
     [solo.partyId, who],
@@ -1184,17 +1186,29 @@ test('개인 공간에는 내 팸, 파티 방에는 파티 적립이 뜬다', as
 
   const homeRoom = { channelId: home.id, kind: 'C0', partyId: null, title: 'society',
     soleMemberName: null, agents: [], surfaceAnsName: null } as unknown as Parameters<typeof planForChannel>[0]
+
+  /** 타이틀 조각의 이름 — **잔액이 거기 붙는다**(주관자 확정, 2026-08-29). */
+  const titleOf = async (channel: Parameters<typeof planForChannel>[0]): Promise<string> => {
+    const plan = await planForChannel(channel, undefined, undefined, who)
+    const found = ((plan?.plan as { components?: { componentId?: string; accessibility?: { name?: string } }[] })
+      ?.components ?? []).find((c) => c.componentId === 'channel')
+    return found?.accessibility?.name ?? ''
+  }
+
   // **표기는 초팸이다**(주관자 확정 ②③) — 12팸 = 0.012초팸.
-  assert.match(await summaryOf(homeRoom, '내 팸'), /0\.012 초팸/)
+  assert.match(await titleOf(homeRoom), /society · 0\.012 초팸/)
+  // 따로 낸 조각은 없다 — 지나가는 조각이 되면 정작 쓸 때 안 보인다.
+  assert.equal(await summaryOf(homeRoom, '내 팸'), '')
 
   // **잔고와 적립은 다르다** — 쓴 만큼 잔고는 줄지만 적립은 줄지 않는다.
   await pool.query(
     "insert into credit_entry (id, party_id, lot_id, kind, amount, reason) select gen_random_uuid(), $1, id, 'consume', 5, 'test' from credit_lot where party_id = $1",
     [solo.partyId],
   )
-  const partyRoom = { channelId: solo.channelId, kind: 'C1', partyId: solo.partyId, title: null,
+  const partyRoom = { channelId: solo.channelId, kind: 'C1', partyId: solo.partyId, title: '지갑 파티',
     soleMemberName: null, agents: [], surfaceAnsName: null } as unknown as Parameters<typeof planForChannel>[0]
-  const told = await summaryOf(partyRoom, '파티 팸')
-  assert.match(told, /적립 0\.012 초팸/, `적립이 없다: ${told}`)
-  assert.match(told, /쓸 수 있는 것 0\.007 초팸/, `잔고가 안 줄었다: ${told}`)
+  // **타이틀은 «지금», 조각은 «그동안»** — 쓴 만큼 잔고는 줄지만 적립은 줄지 않는다.
+  assert.match(await titleOf(partyRoom), /0\.007 초팸/, '타이틀에 잔고가 없다')
+  const told = await summaryOf(partyRoom, '파티 적립')
+  assert.match(told, /그동안 0\.012 초팸/, `적립이 없다: ${told}`)
 })

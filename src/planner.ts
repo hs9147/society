@@ -646,7 +646,32 @@ export const planForChannel = async (
     // **에이전트가 쓴 말을 그대로 쓴다.** society가 지어내면 그 에이전트가 스스로
     // 밝힌 것과 다른 말이 화면에 뜬다(`V-4`).
     const intro = await agentIntro(channel)
-    labels['channel'] = { name: channelName, ...(intro === null ? {} : { summary: intro }) }
+
+    // **잔액은 타이틀에 붙는다**(주관자 확정, 2026-08-29).
+    //
+    // 종전에는 조각 하나를 따로 냈다. 그러면 **얼마가 있는지가 지나가는
+    // 조각 중 하나**가 되어 스크롤 밖으로 나가고, 정작 돈이 나가는 버튼을
+    // 누를 때는 안 보인다 — 타이틀은 늘 맨 위에 있다.
+    //
+    // 그리고 조각 하나를 돌려받는다: 자리가 좁은 표면에서 참고가 행동을
+    // 밀어내던 문제가 사라진다.
+    // `mineHere`는 아래에서 정해진다 — 여기서는 그 조건을 그대로 다시 쓴다.
+    // 「기본 채널이면서 보는 사람이 있다」가 개인 지갑을 낼 조건이다.
+    const purse =
+      channel.kind === 'C0' && viewer !== undefined ? await personalBalance(viewer) : null
+    const wallet =
+      channel.partyId !== null
+        ? choFam(await balanceOf(channel.partyId))
+        : purse === null
+          ? null
+          : choFam(purse)
+
+    labels['channel'] = {
+      // **이름과 잔액을 가운뎃점으로 잇는다** — 프레임 카드 제목이
+      // «사이트 · 조각»인 것과 같은 모양이다.
+      name: wallet === null ? channelName : `${channelName} · ${wallet}`,
+      ...(intro === null ? {} : { summary: intro }),
+    }
   }
 
   // **society가 답한다 — 카드 위에서**(주관자 확정, 2026-08-28).
@@ -898,11 +923,13 @@ export const planForChannel = async (
   // **잔고와 적립은 다르다.** 잔고는 «쓸 수 있는 것»이고 적립은 «들어온 것»이다 —
   // 쓴 만큼 잔고는 줄지만 적립은 줄지 않는다. 파티 화면이 답해야 하는 것은
   // «이 파티가 얼마를 벌었는가»이므로 둘을 함께 낸다.
+  // **쓸 수 있는 것은 타이틀에 있고, 여기는 «얼마를 벌었는가»다.**
+  //
+  // 잔고는 쓴 만큼 줄지만 적립은 줄지 않는다 — 둘을 한 줄에 두면 어느 쪽이
+  // 준 것인지 읽는 사람이 매번 갈라 봐야 한다. 타이틀이 «지금»을 말하므로
+  // 이 조각은 «그동안»만 말한다.
   if (channel.partyId !== null && roomyEnough(device)) {
-    const [accrued, spendable] = await Promise.all([
-      partyAccrued(channel.partyId),
-      balanceOf(channel.partyId),
-    ])
+    const accrued = await partyAccrued(channel.partyId)
     components.push({
       role: CREDIT_ROLE,
       contentRef: `artifact://society/party/${channel.partyId}/credit`,
@@ -911,8 +938,8 @@ export const planForChannel = async (
       privacy: 'public',
     })
     labels[CREDIT_ROLE] = {
-      name: '파티 팸',
-      summary: `적립 ${choFam(accrued)} · 지금 쓸 수 있는 것 ${choFam(spendable)}`,
+      name: '파티 적립',
+      summary: `그동안 ${choFam(accrued)}`,
     }
   }
 
@@ -938,12 +965,28 @@ export const planForChannel = async (
         privacy: 'public',
       })
       requiresConfirmation = true
+      // **견적서와 계약을 한 카드에 낸다**(주관자 확정, 2026-08-29).
+      //
+      // 둘로 나누면 «무엇에 동의하는가»가 두 조각에 흩어지고, 확인 버튼은
+      // 그중 하나에만 붙는다 — 누르는 사람이 나머지 하나를 봤는지 알 수 없다.
+      // **동의는 한 자리에서 일어나야 하므로 볼 것도 한 자리에 있다.**
+      //
+      // 해시를 **앞 열두 자만** 적는다. 64자를 그대로 두면 화면이 그것으로
+      // 덮이고, 사람이 눈으로 대조하는 자리도 아니다 — 대조는 기계가 한다.
+      const short = (hash: string): string => hash.slice(0, 12)
+      const 무엇 =
+        contract.agentName === null
+          ? '계약'
+          : `${contract.agentName}${contract.unitPrice === null ? '' : ` · ${choFam(contract.unitPrice)}`}`
       labels[role] = {
         name: '확인 대기',
         summary:
-          contract.unitPrice === null
-            ? '계약을 확인해 주세요.'
-            : `단가 ${choFam(contract.unitPrice)} · 전원이 확인해야 고용이 열립니다.`,
+          `${무엇}\n` +
+          (contract.quoteRef === null
+            ? '견적서가 없는 계약입니다.\n'
+            : `견적서 ${contract.quoteRef}\n  ${short(contract.quoteHash ?? '')}\n`) +
+          `계약서 ${contract.documentRef}\n  ${short(contract.documentHash)}\n` +
+          '전원이 확인해야 고용이 열립니다.',
         actions: { [action]: '확인' },
       }
       roomActions.set(`${role}.${action}`, {
@@ -956,32 +999,7 @@ export const planForChannel = async (
 
   // **기본 채널은 개인 공간이다**(주관자 확정, 2026-08-28). 그래서 «내가 어디에
   // 속했는가»가 여기 선다 — 결합은 길드에서 일어나고, 그 결과는 내 것이다.
-  if (mineHere && roomyEnough(device)) {
-    // **개인 크레딧은 솔로 파티의 잔고다**(주관자 확정, 2026-08-29 · chofam §14.1
-    // *"개인 = 솔로 파티"*). 새 축을 만들지 않는다.
-    //
-    // **처음에 보인다.** 말을 걸면 팸이 나가고 고용도 팸으로 한다 — 얼마가
-    // 있는지는 그 일을 하기 전에 알아야 한다.
-    const purse = await personalBalance(viewer)
-    components.push({
-      role: CREDIT_ROLE,
-      contentRef: `artifact://society/participant/${viewer}/credit`,
-      // **자산이다.** 화면이 그렇게 취급해야 가릴 수 있는 것으로 다룬다
-      risk: 'low',
-      privacy: 'personal',
-    })
-    labels[CREDIT_ROLE] = {
-      name: '내 팸',
-      // **표기는 `display.ts`가 정한다**(주관자 확정 ②③). 금액은 초팸이고
-      // 소수 셋째 자리까지다 — `1팸 = 0.001초팸`이라 그 자리가 정확히 팸의
-      // 자릿수이고, 표시가 계약값을 하나도 잃지 않는다.
-      //
-      // 종전에는 여기서 `${purse}팸`으로 지어 적었다. 그러면 100초팸이
-      // **「100000팸」**으로 떠서, 같은 값이 화면마다 다르게 불린다(`V-4`).
-      summary:
-        purse === null ? '아직 크레딧 자리가 없습니다.' : choFam(purse),
-    }
-
+  if (mineHere) {
     const mine = await listMyParties(viewer)
     components.push({
       role: MY_PARTIES_ROLE,
