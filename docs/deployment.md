@@ -270,7 +270,7 @@ setTimeout(() => { console.log("계획이 오지 않았다"); process.exit(1); }
 | 보는 것 | 통과 | 아니면 |
 |---|---|---|
 | `slime.ui-plan`이 온다 | 왔다 | `SLIME_CORE_PATH`가 비었거나 마운트가 안 걸렸다 (§2.5) |
-| `gateVersion` | `pol-hub-dev` 같은 **실제 표 이름** | `society/none`이면 `SLIME_POLICY_PATH`가 비었다 |
+| `gateVersion` | `pol-chofam-1` 같은 **실제 표 이름** | `society/none`이면 `SLIME_POLICY_PATH`가 비었다 |
 
 > **첫 계획은 느리다.** `core`가 156KB UMD라 콜드 로드가 붙는다 — 짧은 시한을
 > 걸면 있는 것을 없다고 적는다.

@@ -414,8 +414,12 @@ test('정책 표가 있으면 고위험 화면이 확인을 요구한다', async
   const decision = (planned.plan as { policyDecision: { gateVersion: string; verdict: string } })
     .policyDecision
 
-  // **판정을 낸 곳이 society가 아니라 게이트다.** 빈 표였을 때는 `society/none`이었다
-  assert.equal(decision.gateVersion, 'pol-hub-dev')
+  // **판정을 낸 곳이 society가 아니라 게이트다.** 빈 표였을 때는 `society/none`이었다.
+  //
+  // **이름이 `pol-hub-dev`였다** — 정본이 slime의 개발용 대역 리소스에 있었기
+  // 때문이다. 2026-08-31에 `core/src/jvmMain/resources/`로 옮기면서 이름도
+  // 소유자를 말하게 바꿨다(slime `78eea64`). 규칙 일곱은 그대로다.
+  assert.equal(decision.gateVersion, 'pol-chofam-1')
   // 렌더러는 이 값만 본다 — `constraints.requiresConfirmation`은 여기까지 오지 않는다.
   // **`allow`면 고위험 행동이 확인 없이 눌린다**
   assert.equal(decision.verdict, 'requireConfirmation')

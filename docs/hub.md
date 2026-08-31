@@ -287,8 +287,8 @@ role = "payment.confirm"  +  action = "Completed"  →  componentId = "payment.c
 | | `gateVersion` | `verdict` |
 |---|---|---|
 | 빈 표 (종전) | `society/none` | `allow` |
-| 실제 표 · `taskRisk` 없음 | `pol-hub-dev` | **`allow`** |
-| 실제 표 · `taskRisk=high` | `pol-hub-dev` | **`requireConfirmation`** |
+| 실제 표 · `taskRisk` 없음 | `pol-chofam-1` | **`allow`** |
+| 실제 표 · `taskRisk=high` | `pol-chofam-1` | **`requireConfirmation`** |
 
 **둘이 같이 가야 걸린다.** 그래서 한 판이다.
 
@@ -325,8 +325,11 @@ YAML 파서가 `jvmMain`에만 있는 것은 **맞다** — 디바이스도 컴�
 > 오고, 그것은 축 나보다 무거운 프라이버시 결정이다(§72 남은 것). **society가 그 값을 지어내
 > 보내면 규칙은 살아나지만 판정의 근거가 거짓이 된다** — 지금 상태를 유지한다.
 
-> ⚠️ **`gateVersion`이 `pol-hub-dev`로 기록된다.** 규칙 내용은 데모용이 아니지만
-> 이름은 개발용 Hub의 것이다 — **감사 기록에 그 이름이 남는다.**
+> ~~⚠️ **`gateVersion`이 `pol-hub-dev`로 기록된다.**~~ ✅ **닫혔다 (2026-08-31).**
+> 정본이 slime의 개발용 대역 리소스(`hub-dev/src/main/resources/`)에 있었고 이름도
+> 그것이었다. `core/src/jvmMain/resources/`로 옮기고 `pol-chofam-1`로 바꿨다
+> (slime `78eea64`). **규칙 일곱은 그대로이고 배포 마운트도 안 바뀐다** —
+> `plan-society.yml`이 거는 것은 산출물 디렉터리이지 원본이 아니다.
 
 #### 5.8 조각에 사람의 말을 싣는다 — **이름만으로는 빈 상자다** (2026-08-24)
 
