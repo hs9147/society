@@ -1138,6 +1138,101 @@ test('말하면 society가 카드 위에서 무엇을 반영했는지 답한다'
 })
 
 /**
+ * **읽는다고 적은 상대에게만 말을 전하고, 그 방에서만 전했다고 적는다.**
+ *
+ * 종전에는 표면이 있기만 하면 `?ask=`를 붙여 보내고 「전했습니다」를 적었다.
+ * 그런데 **읽는 표면은 하나뿐이었다** — 나머지는 질의를 인자로 받지도 않는다.
+ * 그 방에서 사람은 「말이 반영된다」고 배우는데 **카드는 늘 같은 것**이었다.
+ *
+ * 규격 §3.1의 `params.ask`가 그 자리다. **보내는 자리와 말하는 자리가 같은
+ * 조건을 본다** — 하나만 고치면 이 결함이 그대로 돌아온다.
+ */
+const askedOf = async (declaresAsk: boolean): Promise<{ query: string | null; names: string[] }> => {
+  let query: string | null = null
+  const server = createServer((request, response) => {
+    const path = (request.url ?? '').split('?')[0]
+    if (path === '/surface') {
+      // **무엇이 왔는지 여기서만 알 수 있다.** 「안 보냈다」는 받는 쪽에서 봐야 한다
+      query = (request.url ?? '').includes('?') ? (request.url ?? '').split('?')[1] ?? '' : ''
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify([{ title: '한 장', text: '내용' }]))
+      return
+    }
+    response.setHeader('content-type', 'application/json')
+    response.end(
+      JSON.stringify({
+        name: 'embed.test.v1',
+        version: '1',
+        capabilities: {
+          extensions: [
+            { uri: 'https://cho-fam.com/ans/v1', params: { name: 'embed.test.v1' } },
+            {
+              uri: 'https://cho-fam.com/channel-surface/v1',
+              params: { path: '/surface', auth: 'delegated', ...(declaresAsk ? { ask: true } : {}) },
+            },
+          ],
+        },
+      }),
+    )
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+
+  const previous = process.env['AGENT_ENDPOINTS']
+  process.env['AGENT_ENDPOINTS'] = JSON.stringify({
+    'embed.test.v1': `http://127.0.0.1:${port}/a2a`,
+  })
+  forgetCards()
+  try {
+    const planned = await planForChannel(
+      {
+        channelId: randomUUID(),
+        kind: 'C3',
+        partyId: null,
+        agents: [{ participantId: 'x', displayName: '시험', ansName: 'embed.test.v1' }],
+        title: null,
+        soleMemberName: null,
+      } as never,
+      undefined,
+      'TOK',
+      undefined,
+      undefined,
+      '라이선스 보여줘',
+    )
+    const names = (
+      ((planned?.plan as { components?: { accessibility?: { name?: string } }[] })?.components ?? [])
+    ).map((c) => c.accessibility?.name ?? '')
+    return { query, names }
+  } finally {
+    if (previous === undefined) delete process.env['AGENT_ENDPOINTS']
+    else process.env['AGENT_ENDPOINTS'] = previous
+    forgetCards()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+}
+
+test('ask 를 선언한 표면에만 말을 전하고 그 방에서만 전했다고 적는다', async (t) => {
+  if (CORE === undefined || CORE === '') {
+    t.skip('SLIME_CORE_PATH 없음')
+    return
+  }
+
+  const declared = await askedOf(true)
+  assert.match(declared.query ?? '', /ask=/, `선언했으면 보내야 한다: ${declared.query}`)
+  assert.ok(declared.names.includes('society가 한 일'), '선언했으면 무엇을 했는지 적어야 한다')
+
+  // **선언이 없으면 아무것도 안 보내고 아무 말도 안 한다.** 조용히 종전대로 돈다 —
+  // 카드는 그대로 오고, 다만 society가 «전했다»고 말하지 않는다.
+  const silent = await askedOf(false)
+  assert.equal(silent.query, '', `선언이 없으면 붙이지 않는다: ${silent.query}`)
+  assert.ok(
+    !silent.names.includes('society가 한 일'),
+    '선언이 없는데 전했다고 적으면 그것이 그 결함이다',
+  )
+})
+
+/**
  * **얼마가 있는지는 쓰기 전에 알아야 한다** — 말을 걸면 팸이 나가고 고용도
  * 팸으로 한다(주관자 확정, 2026-08-29).
  */
