@@ -286,22 +286,19 @@ type SurfaceCard = {
   embeds: { url: string; height?: number; name?: string; image?: { src: string; alt: string } }[]
 }
 
-/** 그 방의 에이전트가 내는 카드들. 못 읽으면 빈 배열 — **오류가 아니다** */
-const readAgentSurface = async (
+/**
+ * 이 방의 표면이 **누구의 것이고 그가 무엇을 할 수 있다고 적었는가.**
+ *
+ * **`readAgentSurface`에서 뽑아냈다.** 조각을 읽기 **전에** 알아야 하는 것이
+ * 생겼기 때문이다 — 「말한 것을 전했다」고 화면에 적을지가 카드에 달려 있고,
+ * 그 문구는 조각보다 **위에** 서야 한다(조각의 순서가 곧 화면의 순서다).
+ *
+ * **왕복이 늘지 않는다.** `readCard`가 캐시하므로 같은 방에서 두 번 불러도
+ * 나가는 요청은 하나다.
+ */
+const surfaceOf = async (
   channel: ChannelSummary,
-  /**
-   * 그 방 상대의 **대리 토큰.** 화면이 사람이 방을 연 뒤에 보내 준다.
-   *
-   * **어디에도 저장되지 않는다** — 이 호출의 인자로만 살고 응답과 함께 사라진다.
-   * 「쓰고 버린다」가 아니라 **둘 곳이 없다**는 편이 잊을 자리가 없다.
-   */
-  delegatedToken?: string,
-  /** 그 사람이 방금 한 말. **카드 선정의 입력이지 자문이 아니다.** */
-  ask?: string,
-): Promise<{ personal: boolean; cards: SurfaceCard[]; reached: boolean }> => {
-  // **«못 읽었다»와 «낼 것이 없다»는 다른 말이다.** 사람에게 그 둘은 전혀 다른
-  // 상황이고(고장인가 / 없는 건가), 화면이 같은 말을 하면 어느 쪽인지 모른다.
-  const none = { personal: false, cards: [] as SurfaceCard[], reached: false }
+): Promise<{ card: Awaited<ReturnType<typeof readCard>>; endpoint: string; origin: string } | null> => {
   // **표면의 출처는 둘이다.**
   //
   //   구성원이 낸다   `C3` — «나와 그 에이전트»의 방. 상대가 곧 구성원이다
@@ -318,14 +315,37 @@ const readAgentSurface = async (
     (channel.kind === 'C3' && channel.agents.length === 1
       ? channel.agents[0]?.ansName
       : undefined)
-  if (typeof ansName !== 'string') return none
+  if (typeof ansName !== 'string') return null
 
   const endpoint = config.agentEndpoints[ansName]
   const origin = agentOrigin(ansName)
-  if (endpoint === undefined || origin === undefined) return none
+  if (endpoint === undefined || origin === undefined) return null
 
   const card = await readCard(endpoint).catch(() => null)
-  if (card === null || card.surfacePath === null) return none
+  if (card === null) return null
+  return { card, endpoint, origin }
+}
+
+/** 그 방의 에이전트가 내는 카드들. 못 읽으면 빈 배열 — **오류가 아니다** */
+const readAgentSurface = async (
+  channel: ChannelSummary,
+  /**
+   * 그 방 상대의 **대리 토큰.** 화면이 사람이 방을 연 뒤에 보내 준다.
+   *
+   * **어디에도 저장되지 않는다** — 이 호출의 인자로만 살고 응답과 함께 사라진다.
+   * 「쓰고 버린다」가 아니라 **둘 곳이 없다**는 편이 잊을 자리가 없다.
+   */
+  delegatedToken?: string,
+  /** 그 사람이 방금 한 말. **카드 선정의 입력이지 자문이 아니다.** */
+  ask?: string,
+): Promise<{ personal: boolean; cards: SurfaceCard[]; reached: boolean }> => {
+  // **«못 읽었다»와 «낼 것이 없다»는 다른 말이다.** 사람에게 그 둘은 전혀 다른
+  // 상황이고(고장인가 / 없는 건가), 화면이 같은 말을 하면 어느 쪽인지 모른다.
+  const none = { personal: false, cards: [] as SurfaceCard[], reached: false }
+  const resolved = await surfaceOf(channel)
+  if (resolved === null) return none
+  const { card, origin } = resolved
+  if (card.surfacePath === null) return none
 
   // **모르는 요구에는 부르지 않는다.** `auth`에 이 판이 모르는 낱말이 오면 공개로
   // 떨어뜨리는 것도 대리로 읽는 것도 틀렸다
@@ -355,7 +375,13 @@ const readAgentSurface = async (
   // **society가 해석하지 않는다.** 사람이 쓴 말을 그대로 넘기고, 무엇을 낼지는
   // 상대가 정한다(그쪽에 선정 알고리즘이 있다). society가 낱말을 골라 읽으면
   // 그 해석이 상대의 것과 갈린다.
-  if (ask !== undefined && ask.trim() !== '') surfaceUrl.searchParams.set('ask', ask.trim())
+  //
+  // **읽는다고 적은 상대에게만 붙인다**(규격 §3.1 `params.ask`). 안 적은 상대에게
+  // 보내도 조용히 무시될 뿐이지만, **그러면 society가 「전했다」고 적을 근거가
+  // 생긴다** — 실제로는 아무것도 안 달라지는데. 보내는 자리와 말하는 자리가
+  // 같은 조건을 봐야 둘이 갈리지 않는다.
+  if (card.surfaceAsk && ask !== undefined && ask.trim() !== '')
+    surfaceUrl.searchParams.set('ask', ask.trim())
 
   const body = await fetchJson(
     surfaceUrl.toString(),
@@ -688,7 +714,21 @@ export const planForChannel = async (
     channel.surfaceAnsName !== null ||
     (channel.kind === 'C3' && channel.agents.length === 1)
   const said = ask?.trim()
-  const answering = hasSurface && said !== undefined && said !== ''
+  // **읽는다고 적은 상대의 방에서만 말한다**(규격 §3.1 `params.ask`).
+  //
+  // 종전에는 표면이 있기만 하면 적었다. 그런데 **`ask`를 읽는 표면은 하나뿐이고**
+  // 나머지는 인자를 받지도 않는다 — 그 방들에서 society는 *"전했습니다.
+  // 카드 1장이 왔습니다"*라고 적었고, **카드는 늘 같은 것이었다.** 사람은
+  // 「말이 반영된다」고 배우는데 반영된 적이 없다.
+  //
+  // **못 읽은 카드는 침묵이 아니다.** 선언은 있는데 상대에 닿지 못한 것이라
+  // 그 사실을 말한다 — 아래 `outcome`의 첫 갈래가 그 자리다.
+  //
+  // **말이 없으면 묻지도 않는다.** 카드는 캐시되지만 첫 방문에는 왕복이 있고,
+  // 아무 말도 안 한 방에서 그 값을 치를 이유가 없다.
+  const declared = said === undefined || said === '' ? null : await surfaceOf(channel)
+  const answering =
+    hasSurface && said !== undefined && said !== '' && (declared === null || declared.card.surfaceAsk)
   if (answering) {
     // **자리는 지금 잡고 말은 나중에 채운다.** 결과를 알려면 표면을 읽어야
     // 하는데, 그 뒤에 밀면 답이 카드 아래로 내려간다 — 조각의 순서가 곧

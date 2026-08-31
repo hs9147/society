@@ -497,6 +497,18 @@ type Card = {
    * 에이전트가 스스로 밝힌 것과 다른 말이 화면에 뜬다.**
    */
   description: string | null
+  /**
+   * **그 표면이 사람의 말을 읽는가**(규격 §3.1 `params.ask`).
+   *
+   * society는 방에서 한 말을 `?ask=`로 표면에 넘기고, 그 사실을 **화면에도
+   * 적는다**(「…를 전했습니다」). 그런데 **읽지 않는 표면이 섞여 있었다** —
+   * 규격이 이 인자를 적기 전에 society와 길드에만 들어왔기 때문이다. 그 방에서는
+   * **아무것도 안 달라지는데 society만 무언가 한 것처럼 말했다.**
+   *
+   * **선언이 없으면 «안 읽는다»다.** 규격 §3.1이 이미 그 모양이다 — 선언하지
+   * 않은 에이전트는 조용히 종전대로 돌고, 한 줄 적으면 그날 켜진다.
+   */
+  surfaceAsk: boolean
 }
 /**
  * 카드 캐시 — **영원하지 않다.**
@@ -542,7 +554,7 @@ export const readCard = async (endpoint: string): Promise<Card> => {
 
   const card = await fetch(url)
     .then(async (response) => {
-      if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: [], publicOrigin: null, description: null }
+      if (!response.ok) return { id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: [], publicOrigin: null, description: null, surfaceAsk: false }
       const said = maxAgeOf(response.headers.get('cache-control'))
       if (said !== undefined) ttl = Math.min(Math.max(said, CARD_TTL_MIN_MS), CARD_TTL_MAX_MS)
       const body = (await response.json()) as {
@@ -557,6 +569,7 @@ export const readCard = async (endpoint: string): Promise<Card> => {
               name?: string
               path?: string
               auth?: string
+              ask?: unknown
               embed?: unknown
             }
           }[]
@@ -618,6 +631,9 @@ export const readCard = async (endpoint: string): Promise<Card> => {
             },
           ]
         }),
+        // **`true` 하나만 받는다.** 모르는 값을 «읽는다»로 떨어뜨리면 다시
+        // 거짓말이 서고, 「읽는다고 적었는데 안 읽는다」는 아무 데도 안 나타난다
+        surfaceAsk: surface?.params?.ask === true,
         surfaceAuth: (surface?.params?.auth === undefined
           ? 'public'
           : surface.params.auth === 'delegated'
@@ -625,7 +641,7 @@ export const readCard = async (endpoint: string): Promise<Card> => {
             : 'unknown') as Card['surfaceAuth'],
       }
     })
-    .catch(() => ({ id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: [], publicOrigin: null, description: null }))
+    .catch(() => ({ id: null, version: null, surfacePath: null, surfaceAuth: 'public' as const, embed: [], publicOrigin: null, description: null, surfaceAsk: false }))
 
   // **못 읽은 것을 캐시하지 않는다.** 카드가 잠깐 안 열렸다고 그 값을 기억하면
   // 프로세스가 살아 있는 내내 `agentId`·`agentVersion`이 `null`로 남고, 그 자문의
