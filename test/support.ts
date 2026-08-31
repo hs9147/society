@@ -135,11 +135,33 @@ export const makeActor = async (app: FastifyInstance, name: string): Promise<Act
  * `POST /participants`가 `500`을 내고 그 아래 흐름이 전부 갈린다. 각 시험 파일의
  * `before()`가 이것을 부른다.
  *
- * `KMS_KEY_NAME`·`PEPPER_WRAPPED`가 없으면 아무것도 하지 않는다 — 평문 `PEPPER`로
- * 돌리는 로컬 개발 경로는 그대로 산다.
+ * `KMS_KEY_NAME`·`PEPPER_WRAPPED`가 있으면 그것을 푼다. 평문 `PEPPER`로 돌리는
+ * 로컬 개발 경로도 그대로 산다.
+ *
+ * ## 둘 다 없으면 시험용 값을 세운다
+ *
+ * 종전에는 아무것도 하지 않았고, 그러면 `config.pepper`가 «환경 변수 PEPPER가
+ * 없다»로 죽는다. 그런데 **그 실패가 정직하게 나타나지 않는다** — Hub 경로에서는
+ * 예외가 연결 안에서 삼켜져 «계획이 오지 않았다 — core를 부르지 못했다»로 보인다.
+ *
+ * 실제로 `planner.test.ts` 8건이 그렇게 깨져 있었고, **검토 세 번에 걸쳐
+ * 「원인 미확인」으로 실려 다녔다.** 계획 엔진도 표면도 멀쩡했고 환경 변수
+ * 하나였다(2026-08-31 실측 — 세우자 28/28, 전체 212건 중 211 통과·1 skip·0 실패).
+ *
+ * **비밀이 아니다.** 가명(`pid`)은 이 값에서 결정적으로 파생되므로 시험이 값을
+ * 알아야 재현되고, 시험 DB 밖으로 나가지 않는다. 고정값인 것이 요점이다 —
+ * 무작위로 만들면 같은 입력이 실행마다 다른 `pid`를 낸다.
  */
+const TEST_PEPPER = 'society-test-pepper-do-not-use-in-deployment'
+
 export const ensurePepper = async (): Promise<void> => {
   const keyName = process.env['KMS_KEY_NAME']
   const wrappedKey = process.env['PEPPER_WRAPPED']
-  if (keyName && wrappedKey) setPepper(await unwrapPepper({ keyName, wrappedKey }))
+  if (keyName && wrappedKey) {
+    setPepper(await unwrapPepper({ keyName, wrappedKey }))
+    return
+  }
+  if (process.env['PEPPER'] === undefined || process.env['PEPPER'] === '') {
+    setPepper(TEST_PEPPER)
+  }
 }
